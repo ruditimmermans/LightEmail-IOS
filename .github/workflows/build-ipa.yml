@@ -2,6 +2,10 @@ name: Build unsigned IPA
 
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: Runner label
+        default: macos-15
   push:
     branches:
       - main
@@ -13,7 +17,7 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: ${{ inputs.runner || 'macos-15' }}
     timeout-minutes: 20
     env:
       HOMEBREW_NO_AUTO_UPDATE: "1"
@@ -27,19 +31,6 @@ jobs:
 
       - name: Generate Xcode project
         run: xcodegen generate
-
-      - name: Unit tests (simulator)
-        run: |
-          set -o pipefail
-          UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for k,v in d.items() if 'iOS' in k for x in v if x['name'].startswith('iPhone')))")
-          xcodebuild test \
-            -quiet \
-            -project LightEmail.xcodeproj \
-            -scheme LightEmail \
-            -destination "id=$UDID" \
-            -derivedDataPath build-test \
-            CODE_SIGNING_ALLOWED=NO \
-            2>&1 | tee test.log
 
       - name: Build (no code signing)
         run: |

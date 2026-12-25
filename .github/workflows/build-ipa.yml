@@ -7,9 +7,18 @@ on:
       - main
       - ruditimmermans-unsigned-ipa-workflow
 
+concurrency:
+  group: build-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: macos-15
+    timeout-minutes: 20
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+      HOMEBREW_NO_ANALYTICS: "1"
     steps:
       - uses: actions/checkout@v4
 
@@ -23,20 +32,27 @@ jobs:
         run: |
           set -o pipefail
           xcodebuild build \
+            -quiet \
             -project LightEmail.xcodeproj \
             -scheme LightEmail \
             -configuration Release \
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
             -derivedDataPath build \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=YES \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
-            | tee build.log
+            DEBUG_INFORMATION_FORMAT=none \
+            ENABLE_BITCODE=NO \
+            RUN_CLANG_STATIC_ANALYZER=NO \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            2>&1 | tee build.log
 
       - name: Package unsigned IPA
         run: |
-          mkdir -p Payload
+          mkdir Payload
           cp -R build/Build/Products/Release-iphoneos/PosteoMail.app Payload/
           zip -qry PosteoMail-unsigned.ipa Payload
 
@@ -44,6 +60,7 @@ jobs:
         with:
           name: PosteoMail-unsigned-ipa
           path: PosteoMail-unsigned.ipa
+          compression-level: 0
 
       - uses: actions/upload-artifact@v4
         if: failure()

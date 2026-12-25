@@ -1,0 +1,352 @@
+import SwiftUI
+import QuickLook
+
+enum Route: Hashable {
+    case email(EmailMessage)
+    case compose(ComposeDraft)
+    case addressBook
+    case settings
+    case about
+}
+
+struct ComposeDraft: Hashable {
+    var to = ""
+    var cc = ""
+    var bcc = ""
+    var subject = ""
+    var body = ""
+    var title: String = "New Email"
+}
+
+struct HomeView: View {
+    @EnvironmentObject var service: MailService
+    @EnvironmentObject var settings: AppSettings
+    @State private var path: [Route] = []
+    @State private var showMenu = false
+
+    var body: some View {
+        NavigationStack(path: $path) {
+            EmailListView(openMenu: { showMenu = true })
+                .navigationDestination(for: Route.self) { route in
+                    switch route {
+                    case .email(let m): EmailDetailView(email: m, path: $path)
+                    case .compose(let d): ComposeView(draft: d, path: $path)
+                    case .addressBook: AddressBookView()
+                    case .settings: SettingsView()
+                    case .about: AboutView()
+                    }
+                }
+        }
+        .sheet(isPresented: $showMenu) {
+            MenuView { route in
+                showMenu = false
+                if let route { path.append(route) }
+            }
+            .presentationDetents([.medium, .large])
+        }
+        .task {
+            if service.folders.isEmpty { await service.refreshFolders() }
+            await service.refreshEmails()
+        }
+    }
+}
+
+struct MenuView: View {
+    @EnvironmentObject var service: MailService
+    @EnvironmentObject var settings: AppSettings
+    let choose: (Route?) -> Void
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("Folders") {
+                    ForEach(service.folders) { folder in
+                        Button {
+                            service.selectFolder(folder.name)
+                            choose(nil)
+                        } label: {
+                            HStack {
+                                Text(folder.displayName)
+                                    .fontWeight(folder.name == service.currentFolder ? .bold : .regular)
+                                Spacer()
+                                if folder.unreadCount > 0 { Text("\(folder.unreadCount)").foregroundStyle(.secondary) }
+                            }
+                        }
+                        .foregroundStyle(.primary)
+                    }
+                }
+                Section {
+                    Button { choose(.addressBook) } label: { Label("Address Book", systemImage: "person.2") }
+                    Button { choose(.settings) } label: { Label("Settings", systemImage: "gearshape") }
+                    Button { choose(.about) } label: { Label("About", systemImage: "info.circle") }
+                }
+                .foregroundStyle(.primary)
+            }
+            .themedBackground()
+            .navigationTitle("LightEmail")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("Done") { choose(nil) } }
+        }
+    }
+}
+
+struct EmailListView: View {
+    @EnvironmentObject var service: MailService
+    @EnvironmentObject var settings: AppSettings
+    let openMenu: () -> Void
+    @State private var search = ""
+    @State private var unreadOnly = false
+    @State private var movingEmail: EmailMessage?
+
+    private var visible: [EmailMessage] {
+        service.emails.filter { m in
+            (!unreadOnly || !m.isRead) &&
+            (search.isEmpty || m.subject.localizedCaseInsensitiveContains(search) ||
+             m.sender.localizedCaseInsensitiveContains(search) || m.text.localizedCaseInsensitiveContains(search))
+        }
+    }
+
+    private var title: String {
+        service.folders.first { $0.name == service.currentFolder }?.displayName ?? "Inbox"
+    }
+
+    var body: some View {
+        List {
+            if visible.isEmpty && !service.isLoading {
+                Text("No emails. Add an account or refresh.")
+                    .foregroundStyle(.secondary)
+                    .listRowSeparator(.hidden)
+            }
+            ForEach(visible) { email in
+                NavigationLink(value: Route.email(email)) {
+                    EmailRow(email: email)
+                }
+                .swipeActions(edge: .trailing) {
+                    Button(role: .destructive) { Task { await service.delete(email) } } label: {
+                        Label("Delete", systemImage: "trash")
+                    }
+                    Button { movingEmail = email } label: { Label("Move to Folder", systemImage: "folder") }
+                        .tint(.blue)
+                }
+                .swipeActions(edge: .leading) {
+                    Button { service.setRead(email, !email.isRead) } label: {
+                        Label(email.isRead ? "Mark Unread" : "Mark Read",
+                              systemImage: email.isRead ? "envelope.badge" : "envelope.open")
+                    }
+                }
+            }
+        }
+        .listStyle(.plain)
+        .themedBackground()
+        .searchable(text: $search, prompt: "Search emails…")
+        .refreshable {
+            await service.refreshFolders()
+            await service.refreshEmails(showLoading: false)
+        }
+        .overlay { if service.isLoading && service.emails.isEmpty { ProgressView() } }
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                Button(action: openMenu) { Image(systemName: "line.3.horizontal") }
+            }
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Menu {
+                    Toggle("Unread", isOn: $unreadOnly)
+                    Button { Task { await service.refreshEmails() } } label: {
+                        Label("Refresh", systemImage: "arrow.clockwise")
+                    }
+                    if service.isCurrentFolderTrash() {
+                        Button(role: .destructive) { Task { await service.emptyTrash() } } label: {
+                            Label("Empty Trash", systemImage: "trash.slash")
+                        }
+                    }
+                } label: { Image(systemName: "ellipsis.circle") }
+                NavigationLink(value: Route.compose(ComposeDraft(body: signatureBlock(settings.signature)))) {
+                    Image(systemName: "square.and.pencil")
+                }
+            }
+        }
+        .confirmationDialog("Select Folder", isPresented: Binding(get: { movingEmail != nil },
+                                                                   set: { if !$0 { movingEmail = nil } }),
+                            titleVisibility: .visible) {
+            ForEach(service.folders.filter { $0.name != service.currentFolder }) { folder in
+                Button(folder.displayName) {
+                    if let e = movingEmail { Task { await service.move(e, to: folder.name) } }
+                    movingEmail = nil
+                }
+            }
+        }
+    }
+}
+
+func signatureBlock(_ signature: String) -> String {
+    signature.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : "\n\n-- \n\(signature)"
+}
+
+struct EmailRow: View {
+    @EnvironmentObject var settings: AppSettings
+    let email: EmailMessage
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Circle().fill(email.isRead ? Color.clear : settings.accent)
+                .frame(width: 8, height: 8).padding(.top, 8)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack {
+                    Text(MimeText.displayName(email.sender))
+                        .font(.system(size: settings.headerTextSize, weight: email.isRead ? .regular : .bold))
+                        .lineLimit(1)
+                    Spacer()
+                    if email.hasAttachments { Image(systemName: "paperclip").font(.caption) }
+                    if let d = email.date {
+                        Text(d, format: Calendar.current.isDateInToday(d)
+                             ? Date.FormatStyle().hour().minute()
+                             : Date.FormatStyle().day().month())
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Text(email.subject)
+                    .font(.system(size: settings.textSize, weight: email.isRead ? .regular : .semibold))
+                    .lineLimit(2)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+}
+
+// MARK: - Detail
+
+struct EmailDetailView: View {
+    @EnvironmentObject var service: MailService
+    @EnvironmentObject var settings: AppSettings
+    @State var email: EmailMessage
+    @Binding var path: [Route]
+    @State private var previewURL: URL?
+    @State private var downloading: String?
+    @State private var confirmDelete = false
+    @State private var showMove = false
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(email.subject).font(.system(size: settings.headerTextSize + 2, weight: .bold))
+                header
+                Divider()
+                if !email.contentLoaded {
+                    ProgressView().frame(maxWidth: .infinity)
+                } else if let html = email.html {
+                    HTMLView(html: html, textSize: settings.textSize)
+                        .frame(minHeight: 400)
+                } else {
+                    Text(email.text).font(.system(size: settings.textSize)).textSelection(.enabled)
+                }
+                if !email.attachments.isEmpty { attachmentSection }
+            }
+            .padding()
+        }
+        .themedBackground()
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Menu {
+                    Button { reply(all: false) } label: { Label("Reply", systemImage: "arrowshape.turn.up.left") }
+                    Button { reply(all: true) } label: { Label("Reply All", systemImage: "arrowshape.turn.up.left.2") }
+                    Button { forward() } label: { Label("Forward", systemImage: "arrowshape.turn.up.right") }
+                } label: { Image(systemName: "arrowshape.turn.up.left") }
+                Menu {
+                    Button { service.setRead(email, false); email.isRead = false } label: {
+                        Label("Mark Unread", systemImage: "envelope.badge")
+                    }
+                    Button { showMove = true } label: { Label("Move to Folder", systemImage: "folder") }
+                    Button(role: .destructive) { confirmDelete = true } label: { Label("Delete", systemImage: "trash") }
+                } label: { Image(systemName: "ellipsis.circle") }
+            }
+        }
+        .confirmationDialog("Delete", isPresented: $confirmDelete) {
+            Button("Delete", role: .destructive) {
+                Task { await service.delete(email); path.removeAll() }
+            }
+        }
+        .confirmationDialog("Select Folder", isPresented: $showMove, titleVisibility: .visible) {
+            ForEach(service.folders.filter { $0.name != email.folder }) { f in
+                Button(f.displayName) { Task { await service.move(email, to: f.name); path.removeAll() } }
+            }
+        }
+        .quickLookPreview($previewURL)
+        .task { email = await service.loadContent(email) }
+    }
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("From: \(email.sender)")
+            if let to = email.to { Text("To: \(to)") }
+            if let cc = email.cc { Text("Cc: \(cc)") }
+            if let d = email.date { Text("Date: \(d.formatted(date: .abbreviated, time: .shortened))") }
+        }
+        .font(.system(size: max(12, settings.textSize - 2)))
+        .foregroundStyle(.secondary)
+        .textSelection(.enabled)
+    }
+
+    private var attachmentSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Divider()
+            ForEach(email.attachments) { att in
+                Button {
+                    Task {
+                        downloading = att.id
+                        previewURL = await service.downloadAttachment(att, of: email)
+                        downloading = nil
+                    }
+                } label: {
+                    HStack {
+                        Image(systemName: icon(for: att))
+                        VStack(alignment: .leading) {
+                            Text(att.mimeType == "text/calendar" ? String(localized: "Calendar Invitation") : att.fileName)
+                            Text(ByteCountFormatter.string(fromByteCount: Int64(att.size), countStyle: .file))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if downloading == att.id { ProgressView() }
+                    }
+                }
+                .foregroundStyle(.primary)
+            }
+        }
+    }
+
+    private func icon(for a: AttachmentInfo) -> String {
+        if a.mimeType == "text/calendar" { return "calendar.badge.plus" }
+        if a.mimeType.hasPrefix("image/") { return "photo" }
+        if a.mimeType == "application/pdf" { return "doc.richtext" }
+        return "doc"
+    }
+
+    private func quoted() -> String {
+        let when = email.date?.formatted(date: .abbreviated, time: .shortened) ?? ""
+        let body = email.text.split(separator: "\n", omittingEmptySubsequences: false).map { "> \($0)" }.joined(separator: "\n")
+        return "\n\nOn \(when), \(email.sender) wrote:\n\(body)"
+    }
+
+    private func reply(all: Bool) {
+        var draft = ComposeDraft(title: "Reply")
+        draft.to = email.replyTo ?? email.sender
+        if all {
+            let me = settings.account.email.lowercased()
+            let others = (MimeText.addresses(in: email.to ?? "") + MimeText.addresses(in: email.cc ?? ""))
+                .filter { $0.lowercased() != me }
+            draft.cc = others.joined(separator: ", ")
+        }
+        draft.subject = email.subject.lowercased().hasPrefix("re:") ? email.subject : "Re: \(email.subject)"
+        draft.body = signatureBlock(settings.signature) + quoted()
+        path.append(.compose(draft))
+    }
+
+    private func forward() {
+        var draft = ComposeDraft(title: "Forwarding email")
+        draft.subject = email.subject.lowercased().hasPrefix("fwd:") ? email.subject : "Fwd: \(email.subject)"
+        draft.body = signatureBlock(settings.signature) + "\n\n---------- Forwarded message ----------\nFrom: \(email.sender)\nSubject: \(email.subject)\n\n\(email.text)"
+        path.append(.compose(draft))
+    }
+}

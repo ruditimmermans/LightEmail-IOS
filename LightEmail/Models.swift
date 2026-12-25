@@ -1,0 +1,100 @@
+import Foundation
+import Security
+
+struct EmailMessage: Codable, Identifiable, Hashable {
+    var uid: Int
+    var folder: String
+    var subject: String
+    var sender: String
+    var replyTo: String?
+    var to: String?
+    var cc: String?
+    var date: Date?
+    var text: String = ""
+    var html: String?
+    var isRead: Bool
+    var hasAttachments: Bool
+    var contentLoaded: Bool = false
+    var attachments: [AttachmentInfo] = []
+
+    var id: String { "\(folder)#\(uid)" }
+}
+
+struct AttachmentInfo: Codable, Hashable, Identifiable {
+    var partIndex: String
+    var fileName: String
+    var mimeType: String
+    var size: Int
+    var id: String { partIndex }
+}
+
+struct Contact: Codable, Identifiable, Hashable {
+    var id = UUID()
+    var name: String
+    var email: String
+}
+
+struct FolderInfo: Codable, Hashable, Identifiable {
+    var name: String
+    var messageCount: Int
+    var unreadCount: Int
+    var id: String { name }
+
+    var displayName: String {
+        let decoded = ImapFolders.decode(name)
+        return decoded.split(whereSeparator: { "/.".contains($0) }).last.map(String.init) ?? decoded
+    }
+}
+
+struct Account: Codable, Equatable {
+    var email = ""
+    var imapHost = ""
+    var smtpHost = ""
+    var smtpPort = 465
+    var senderName = ""
+    var isConfigured: Bool { !email.isEmpty && !imapHost.isEmpty && !smtpHost.isEmpty }
+}
+
+struct OutgoingAttachment {
+    var fileName: String
+    var mimeType: String
+    var data: Data
+}
+
+struct MailError: LocalizedError {
+    let message: String
+    init(_ message: String) { self.message = message }
+    var errorDescription: String? { message }
+}
+
+enum Keychain {
+    private static let service = "com.light.lightemail"
+
+    static func set(_ value: String, for key: String) {
+        let base: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: key,
+        ]
+        SecItemDelete(base as CFDictionary)
+        guard !value.isEmpty else { return }
+        var item = base
+        item[kSecValueData as String] = Data(value.utf8)
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        SecItemAdd(item as CFDictionary, nil)
+    }
+
+    static func get(_ key: String) -> String {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: key,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var result: AnyObject?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+              let data = result as? Data else { return "" }
+        return String(decoding: data, as: UTF8.self)
+    }
+}

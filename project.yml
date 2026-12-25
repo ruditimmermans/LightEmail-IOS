@@ -45,6 +45,8 @@ targets:
       - LightEmailTests
       - LightEmail/Mail/Mime.swift
       - LightEmail/Models.swift
+      - LightEmail/Mail/ImapClient.swift
+      - LightEmail/Mail/MailConnection.swift
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES

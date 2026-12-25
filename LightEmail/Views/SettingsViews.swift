@@ -136,6 +136,7 @@ struct SettingsView: View {
             }
             Section("Notifications") {
                 Toggle("New email notifications", isOn: $settings.enableNotifications)
+                NotificationSoundRow()
                 Text("iOS does not allow always-on background connections. New mail is detected while the app is open and via periodic background refresh scheduled by iOS.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
@@ -308,5 +309,49 @@ struct AboutView: View {
         .themedBackground()
         .navigationTitle("About")
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// Own view so its fileImporter does not clash with the backup importer in SettingsView.
+struct NotificationSoundRow: View {
+    @State private var soundName = NotificationSound.fileName
+    @State private var showImporter = false
+    @State private var note: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Notification Sound")
+                Spacer()
+                Text(soundName ?? String(localized: "Default")).foregroundStyle(.secondary).lineLimit(1)
+            }
+            HStack {
+                Button("Choose Audio File") { showImporter = true }
+                if soundName != nil {
+                    Spacer()
+                    Button("Play") { NotificationSound.play() }
+                    Spacer()
+                    Button("Reset to Default", role: .destructive) {
+                        NotificationSound.reset()
+                        soundName = nil
+                        note = nil
+                    }
+                }
+            }
+            .buttonStyle(.borderless)
+            if let note { Text(note).font(.footnote).foregroundStyle(.secondary) }
+        }
+        .fileImporter(isPresented: $showImporter, allowedContentTypes: [.audio]) { result in
+            guard case .success(let url) = result else { return }
+            switch NotificationSound.importFile(from: url) {
+            case .ready:
+                note = String(localized: "Sound saved.")
+            case .foregroundOnly:
+                note = String(localized: "Sound saved. In the background iOS only plays .caf, .aiff or .wav files shorter than 30 seconds, so the default sound is used then.")
+            case .failed:
+                note = String(localized: "Could not use this audio file.")
+            }
+            soundName = NotificationSound.fileName
+        }
     }
 }

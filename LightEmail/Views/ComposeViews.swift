@@ -6,15 +6,25 @@ import UniformTypeIdentifiers
 struct HTMLView: View {
     let html: String
     let textSize: Double
+    @Environment(\.colorScheme) private var colorScheme
     @State private var height: CGFloat = 200
 
+    /// Emails that set their own colors (e.g. black text) are unreadable on a dark surface, so they get a light one.
+    private var forceLight: Bool {
+        colorScheme == .dark
+            && html.range(of: "color\\s*:|bgcolor|background", options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
     var body: some View {
-        WebContent(html: html, textSize: textSize, height: $height).frame(height: height)
+        WebContent(html: html, textSize: textSize, forceLight: forceLight, height: $height)
+            .frame(height: height)
+            .clipShape(RoundedRectangle(cornerRadius: forceLight ? 8 : 0))
     }
 
     private struct WebContent: UIViewRepresentable {
         let html: String
         let textSize: Double
+        let forceLight: Bool
         @Binding var height: CGFloat
 
         func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -31,10 +41,13 @@ struct HTMLView: View {
         }
 
         func updateUIView(_ view: WKWebView, context: Context) {
+            let scheme = forceLight ? "light" : "light dark"
+            let surface = forceLight ? "background:#fff;color:#000;padding:8px;" : ""
+            let zoom = String(format: "%.3f", textSize / 16)
             let doc = """
             <html><head><meta name="viewport" content="width=device-width, initial-scale=1">
             <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'">
-            <style>:root{color-scheme:light dark} body{font:-apple-system-body;font-size:\(Int(textSize))px;word-wrap:break-word;margin:0} img{max-width:100%;height:auto}</style>
+            <style>:root{color-scheme:\(scheme)} body{font:-apple-system-body;font-size:16px;zoom:\(zoom);word-wrap:break-word;margin:0;\(surface)} img{max-width:100%;height:auto}</style>
             </head><body>\(html)</body></html>
             """
             if context.coordinator.loaded != doc {

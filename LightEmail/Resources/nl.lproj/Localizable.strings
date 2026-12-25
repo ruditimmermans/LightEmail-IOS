@@ -97,3 +97,11 @@
 "License & Open Source" = "Licentie & open source";
 "View GPL License Online" = "Bekijk GPL-licentie online";
 "Version: %@" = "Versie: %@";
+"Notification Sound" = "Meldingsgeluid";
+"Default" = "Standaard";
+"Choose Audio File" = "Kies audiobestand";
+"Play" = "Afspelen";
+"Reset to Default" = "Standaard herstellen";
+"Sound saved." = "Geluid opgeslagen.";
+"Sound saved. In the background iOS only plays .caf, .aiff or .wav files shorter than 30 seconds, so the default sound is used then." = "Geluid opgeslagen. Op de achtergrond speelt iOS alleen .caf-, .aiff- of .wav-bestanden korter dan 30 seconden af, dus dan wordt het standaardgeluid gebruikt.";
+"Could not use this audio file." = "Dit audiobestand kan niet worden gebruikt.";

@@ -1,5 +1,6 @@
 import SwiftUI
 import UniformTypeIdentifiers
+import LocalAuthentication
 
 struct BackupDocument: FileDocument {
     static var readableContentTypes: [UTType] { [.json] }
@@ -134,6 +135,16 @@ struct SettingsView: View {
             Section("Email Signature") {
                 TextEditor(text: $settings.signature).frame(minHeight: 90)
             }
+            Section("Security") {
+                Toggle("Require Face ID / passcode", isOn: Binding(
+                    get: { settings.requireLock },
+                    set: { enable in
+                        if enable { settings.requireLock = true; return }
+                        confirmUnlock()
+                    }))
+                Text("When turned off, the app opens without asking for Face ID or your passcode.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
             Section("Notifications") {
                 Toggle("New email notifications", isOn: $settings.enableNotifications)
                 NotificationSoundRow()
@@ -179,6 +190,22 @@ struct SettingsView: View {
             Button("Remove Account", role: .destructive) { service.resetAll() }
         } message: {
             Text("This removes your credentials and all locally cached email from this device.")
+        }
+    }
+}
+
+extension SettingsView {
+    /// Turning the lock off requires one successful authentication.
+    fileprivate func confirmUnlock() {
+        let context = LAContext()
+        var error: NSError?
+        guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
+            settings.requireLock = false
+            return
+        }
+        context.evaluatePolicy(.deviceOwnerAuthentication,
+                               localizedReason: String(localized: "Confirm to turn off the app lock")) { success, _ in
+            DispatchQueue.main.async { if success { settings.requireLock = false } }
         }
     }
 }

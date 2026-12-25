@@ -10,7 +10,7 @@
 "Enter a recipient" = "Empfänger angeben";
 "New Email from %@" = "Neue E-Mail von %@";
 "%lld new emails" = "%lld neue E-Mails";
-"LightEmail is locked" = "LightEmail ist gesperrt";
+"Posteo Mail is locked" = "Posteo Mail ist gesperrt";
 "Unlock" = "Entsperren";
 "Unlock your email" = "E-Mails entsperren";
 "Error" = "Fehler";

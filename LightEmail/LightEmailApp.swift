@@ -63,7 +63,7 @@ struct LockView: View {
             Rectangle().fill(.background).ignoresSafeArea()
             VStack(spacing: 20) {
                 Image(systemName: "lock.fill").font(.system(size: 44))
-                Text("LightEmail is locked")
+                Text("Posteo Mail is locked")
                 if failed {
                     Button("Unlock") { authenticate() }.buttonStyle(.bordered)
                 }

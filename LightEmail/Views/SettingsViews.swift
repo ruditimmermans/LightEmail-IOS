@@ -285,9 +285,9 @@ struct AboutView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                Text("LightEmail").font(.largeTitle.bold())
+                Text("Posteo Mail").font(.largeTitle.bold())
                 Text("Lightweight, secure & privacy-focused email").foregroundStyle(.secondary)
-                Text("LightEmail provides a clean, distraction-free email experience designed for minimal phones and everyday use.")
+                Text("Posteo Mail provides a clean, distraction-free email experience designed for minimal phones and everyday use.")
                 Text("Key Features").font(.headline)
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Minimal & Distraction-Free").bold()

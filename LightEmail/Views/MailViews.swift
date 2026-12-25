@@ -83,7 +83,7 @@ struct MenuView: View {
                 .foregroundStyle(.primary)
             }
             .themedBackground()
-            .navigationTitle("LightEmail")
+            .navigationTitle("Posteo Mail")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Done") { choose(nil) } }
         }

@@ -1,4 +1,4 @@
-# LightEmail
+# LightEmail for IOS
 
 A Free Software, minimalistic and privacy friendly email app.
 

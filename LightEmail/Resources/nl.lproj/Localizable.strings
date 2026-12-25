@@ -105,3 +105,7 @@
 "Sound saved." = "Geluid opgeslagen.";
 "Sound saved. In the background iOS only plays .caf, .aiff or .wav files shorter than 30 seconds, so the default sound is used then." = "Geluid opgeslagen. Op de achtergrond speelt iOS alleen .caf-, .aiff- of .wav-bestanden korter dan 30 seconden af, dus dan wordt het standaardgeluid gebruikt.";
 "Could not use this audio file." = "Dit audiobestand kan niet worden gebruikt.";
+"Security" = "Beveiliging";
+"Require Face ID / passcode" = "Face ID / toegangscode vereisen";
+"When turned off, the app opens without asking for Face ID or your passcode." = "Indien uitgeschakeld opent de app zonder te vragen om Face ID of je toegangscode.";
+"Confirm to turn off the app lock" = "Bevestig om de appvergrendeling uit te schakelen";

@@ -31,6 +31,7 @@ final class AppSettings: ObservableObject {
     @Published var textSize: Double { didSet { defaults.set(textSize, forKey: "textSize") } }
     @Published var headerTextSize: Double { didSet { defaults.set(headerTextSize, forKey: "headerTextSize") } }
     @Published var signature: String { didSet { defaults.set(signature, forKey: "signature") } }
+    @Published var requireLock: Bool { didSet { defaults.set(requireLock, forKey: "requireLock") } }
     @Published var enableNotifications: Bool { didSet { defaults.set(enableNotifications, forKey: "enableNotifications") } }
 
     var password: String {
@@ -53,6 +54,7 @@ final class AppSettings: ObservableObject {
         headerTextSize = d.object(forKey: "headerTextSize") as? Double ?? 18
         signature = d.string(forKey: "signature") ?? ""
         enableNotifications = d.object(forKey: "enableNotifications") as? Bool ?? true
+        requireLock = d.object(forKey: "requireLock") as? Bool ?? true
     }
 
     private func save(_ account: Account, key: String) {

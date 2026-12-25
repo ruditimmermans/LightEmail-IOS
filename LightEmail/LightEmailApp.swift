@@ -28,11 +28,12 @@ struct LightEmailApp: App {
                     .environmentObject(service.settings)
                     .preferredColorScheme(service.settings.themeMode.colorScheme)
                     .tint(service.settings.accent)
-                if isLocked {
+                if isLocked && service.settings.requireLock {
                     LockView(unlock: { isLocked = false })
                         .environmentObject(service.settings)
                 }
             }
+            .onChange(of: service.settings.requireLock) { _, _ in isLocked = false }
             .onChange(of: scenePhase) { _, phase in
                 switch phase {
                 case .background:

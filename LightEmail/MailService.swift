@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 import Contacts
 import UserNotifications
 import BackgroundTasks
@@ -371,15 +372,18 @@ final class MailService: ObservableObject {
         let newest = (cache[ImapFolders.inbox(in: folders)] ?? fresh).map(\.uid).max() ?? fresh.map(\.uid).max()
         guard let newest else { return }
         defer { defaults.set(max(newest, last ?? 0), forKey: "lastNotifiedUid") }
-        guard let last, settings.enableNotifications else { return }
+        guard let last else { return }
         let unseen = fresh.filter { $0.uid > last }.sorted { $0.uid > $1.uid }
         guard let latest = unseen.first else { return }
+        let inForeground = UIApplication.shared.applicationState == .active
+        if inForeground, NotificationSound.play() { return }
+        guard settings.enableNotifications else { return }
         let content = UNMutableNotificationContent()
         content.title = unseen.count == 1
             ? String(localized: "New Email from \(MimeText.displayName(latest.sender))")
             : String(localized: "\(unseen.count) new emails")
         content.body = latest.subject
-        content.sound = .default
+        content.sound = NotificationSound.notificationSound
         UNUserNotificationCenter.current().add(
             UNNotificationRequest(identifier: "new-mail", content: content, trigger: nil))
     }

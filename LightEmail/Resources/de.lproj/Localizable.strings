@@ -97,3 +97,11 @@
 "License & Open Source" = "Lizenz & Open Source";
 "View GPL License Online" = "GPL-Lizenz online ansehen";
 "Version: %@" = "Version: %@";
+"Notification Sound" = "Benachrichtigungston";
+"Default" = "Standard";
+"Choose Audio File" = "Audiodatei wählen";
+"Play" = "Abspielen";
+"Reset to Default" = "Auf Standard zurücksetzen";
+"Sound saved." = "Ton gespeichert.";
+"Sound saved. In the background iOS only plays .caf, .aiff or .wav files shorter than 30 seconds, so the default sound is used then." = "Ton gespeichert. Im Hintergrund spielt iOS nur .caf-, .aiff- oder .wav-Dateien unter 30 Sekunden ab, daher wird dann der Standardton verwendet.";
+"Could not use this audio file." = "Diese Audiodatei kann nicht verwendet werden.";

@@ -63,6 +63,7 @@ final class MailService: ObservableObject {
         settings.account = Account()
         UserDefaults.standard.removeObject(forKey: "lastNotifiedUid")
         currentFolder = "INBOX"
+        updateAppBadge()
     }
 
     /// Verifies credentials by logging in and listing folders.
@@ -74,6 +75,7 @@ final class MailService: ObservableObject {
         await refreshFolders()
         await refreshEmails()
         restartIdle()
+        scheduleBackgroundRefresh()
     }
 
     // MARK: Folders
@@ -101,6 +103,7 @@ final class MailService: ObservableObject {
             folderAttributes = result.1
             LocalStore.save(folders, name: "folders.json")
             LocalStore.save(folderAttributes, name: "folderAttributes.json")
+            updateAppBadge()
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -117,9 +120,10 @@ final class MailService: ObservableObject {
     /// Syncs a folder and returns the newly discovered unread messages.
     @discardableResult
     func sync(folder: String) async throws -> [EmailMessage] {
-        let summaries: [HeaderSummary] = try await withImap { c in
+        let (folderStatus, summaries): ((messages: Int, unseen: Int)?, [HeaderSummary]) = try await withImap { c in
+            let st = try? await c.status(folder)
             try await c.select(folder, readOnly: true)
-            return try await c.fetchLatestSummaries(limit: Self.syncLimit)
+            return (st, try await c.fetchLatestSummaries(limit: Self.syncLimit))
         }
         var existing = Dictionary(uniqueKeysWithValues: (cache[folder] ?? []).map { ($0.uid, $0) })
         var fresh: [EmailMessage] = []
@@ -154,7 +158,13 @@ final class MailService: ObservableObject {
         let merged = existing.values.sorted { $0.uid > $1.uid }
         cache[folder] = Array(merged.prefix(Self.syncLimit * 2))
         persistCache()
+        if let folderStatus {
+            updateFolderCounts(folder: folder, messageCount: folderStatus.messages, unreadCount: folderStatus.unseen)
+        }
         if folder == currentFolder { emails = cache[folder] ?? [] }
+        if folder == ImapFolders.inbox(in: folders) || folder.uppercased() == "INBOX" {
+            updateAppBadge()
+        }
         return fresh
     }
 
@@ -171,10 +181,16 @@ final class MailService: ObservableObject {
     }
 
     /// Used by background refresh and IDLE: always syncs the inbox.
-    func syncInbox() async {
-        guard settings.isConfigured else { return }
+    @discardableResult
+    func syncInbox() async -> Bool {
+        guard settings.isConfigured else { return false }
         let inbox = ImapFolders.inbox(in: folders)
-        do { notify(about: try await sync(folder: inbox)) } catch {}
+        do {
+            notify(about: try await sync(folder: inbox))
+            return true
+        } catch {
+            return false
+        }
     }
 
     // MARK: Message actions
@@ -200,6 +216,7 @@ final class MailService: ObservableObject {
             updated.contentLoaded = true
             updated.isRead = true
             replace(updated)
+            if !email.isRead { adjustFolderUnreadCount(folder: email.folder, delta: -1) }
             return updated
         } catch {
             errorMessage = error.localizedDescription
@@ -218,9 +235,11 @@ final class MailService: ObservableObject {
     }
 
     func setRead(_ email: EmailMessage, _ read: Bool) {
+        let delta = email.isRead == read ? 0 : (read ? -1 : 1)
         var updated = email
         updated.isRead = read
         replace(updated)
+        if delta != 0 { adjustFolderUnreadCount(folder: email.folder, delta: delta) }
         Task {
             do {
                 try await withImap { c in
@@ -230,6 +249,7 @@ final class MailService: ObservableObject {
             } catch {
                 errorMessage = error.localizedDescription
                 replace(email)
+                if delta != 0 { adjustFolderUnreadCount(folder: email.folder, delta: -delta) }
             }
         }
     }
@@ -249,6 +269,7 @@ final class MailService: ObservableObject {
                 try await c.delete(uid: email.uid)
             }
             removeLocal(email)
+            if !email.isRead { adjustFolderUnreadCount(folder: email.folder, delta: -1) }
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -263,6 +284,10 @@ final class MailService: ObservableObject {
             }
             removeLocal(email)
             cache[target] = nil // refreshed on next visit
+            if !email.isRead {
+                adjustFolderUnreadCount(folder: email.folder, delta: -1)
+                adjustFolderUnreadCount(folder: target, delta: 1)
+            }
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -366,7 +391,39 @@ final class MailService: ObservableObject {
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .badge, .sound]) { _, _ in }
     }
 
+    private func inboxUnreadCount() -> Int {
+        let inbox = ImapFolders.inbox(in: folders)
+        if let info = folders.first(where: { $0.name == inbox }) {
+            return max(0, info.unreadCount)
+        }
+        return cache[inbox]?.filter { !$0.isRead }.count ?? 0
+    }
+
+    private func updateFolderCounts(folder: String, messageCount: Int, unreadCount: Int) {
+        guard let i = folders.firstIndex(where: { $0.name == folder }) else { return }
+        folders[i].messageCount = messageCount
+        folders[i].unreadCount = max(0, unreadCount)
+        LocalStore.save(folders, name: "folders.json")
+    }
+
+    private func adjustFolderUnreadCount(folder: String, delta: Int) {
+        guard delta != 0 else { return }
+        if let i = folders.firstIndex(where: { $0.name == folder }) {
+            folders[i].unreadCount = max(0, folders[i].unreadCount + delta)
+            LocalStore.save(folders, name: "folders.json")
+        }
+        if folder == ImapFolders.inbox(in: folders) || folder.uppercased() == "INBOX" {
+            updateAppBadge()
+        }
+    }
+
+    func updateAppBadge() {
+        let count = settings.isConfigured ? inboxUnreadCount() : 0
+        UNUserNotificationCenter.current().setBadgeCount(count) { _ in }
+    }
+
     private func notify(about fresh: [EmailMessage]) {
+        updateAppBadge()
         let defaults = UserDefaults.standard
         let last = defaults.object(forKey: "lastNotifiedUid") as? Int
         let newest = (cache[ImapFolders.inbox(in: folders)] ?? fresh).map(\.uid).max() ?? fresh.map(\.uid).max()
@@ -375,20 +432,22 @@ final class MailService: ObservableObject {
         guard let last else { return }
         let unseen = fresh.filter { $0.uid > last }.sorted { $0.uid > $1.uid }
         guard let latest = unseen.first else { return }
+        guard settings.enableNotifications else { return }
         let inForeground = UIApplication.shared.applicationState == .active
         if inForeground, NotificationSound.play() { return }
-        guard settings.enableNotifications else { return }
         let content = UNMutableNotificationContent()
         content.title = unseen.count == 1
             ? String(localized: "New Email from \(MimeText.displayName(latest.sender))")
             : String(localized: "\(unseen.count) new emails")
         content.body = latest.subject
         content.sound = NotificationSound.notificationSound
+        content.badge = NSNumber(value: inboxUnreadCount())
         UNUserNotificationCenter.current().add(
             UNNotificationRequest(identifier: "new-mail", content: content, trigger: nil))
     }
 
     func scheduleBackgroundRefresh() {
+        guard settings.isConfigured else { return }
         let request = BGAppRefreshTaskRequest(identifier: Self.refreshTaskId)
         request.earliestBeginDate = Date(timeIntervalSinceNow: 15 * 60)
         try? BGTaskScheduler.shared.submit(request)

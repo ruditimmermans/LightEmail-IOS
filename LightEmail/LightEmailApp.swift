@@ -10,13 +10,20 @@ struct LightEmailApp: App {
 
     init() {
         BGTaskScheduler.shared.register(forTaskWithIdentifier: MailService.refreshTaskId, using: nil) { task in
-            guard let task = task as? BGAppRefreshTask else { return }
+            guard let task = task as? BGAppRefreshTask else {
+                task.setTaskCompleted(success: false)
+                return
+            }
+            let completion = TaskCompletionGuard(task: task)
             let work = Task { @MainActor in
                 MailService.shared.scheduleBackgroundRefresh()
-                await MailService.shared.syncInbox()
-                task.setTaskCompleted(success: true)
+                let success = await MailService.shared.syncInbox()
+                completion.complete(success: success)
             }
-            task.expirationHandler = { work.cancel() }
+            task.expirationHandler = {
+                work.cancel()
+                completion.complete(success: false)
+            }
         }
     }
 
@@ -42,12 +49,30 @@ struct LightEmailApp: App {
                     service.scheduleBackgroundRefresh()
                 case .active:
                     service.requestNotificationPermission()
+                    service.updateAppBadge()
                     service.startIdle()
                 default:
                     break
                 }
             }
         }
+    }
+}
+
+/// Ensures BGTask.setTaskCompleted is called exactly once across async work and expiration.
+private final class TaskCompletionGuard: @unchecked Sendable {
+    private let lock = NSLock()
+    private var completed = false
+    private let task: BGTask
+
+    init(task: BGTask) { self.task = task }
+
+    func complete(success: Bool) {
+        lock.lock()
+        let shouldComplete = !completed
+        completed = true
+        lock.unlock()
+        if shouldComplete { task.setTaskCompleted(success: success) }
     }
 }
 

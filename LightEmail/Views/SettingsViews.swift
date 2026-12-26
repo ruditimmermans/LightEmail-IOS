@@ -145,7 +145,6 @@ struct AccountSetupView: View {
 struct SettingsView: View {
     @EnvironmentObject var service: MailService
     @EnvironmentObject var settings: AppSettings
-    @ObservedObject private var pushManager = PushNotificationManager.shared
     @State private var exportDoc: BackupDocument?
     @State private var showExporter = false
     @State private var showImporter = false
@@ -201,51 +200,7 @@ struct SettingsView: View {
                     Text(liveUpdateStatusText)
                         .foregroundStyle(.secondary)
                 }
-                Toggle("Push notifications (APNs)", isOn: Binding(
-                    get: { settings.enablePushNotifications },
-                    set: { enabled in
-                        settings.enablePushNotifications = enabled
-                        if enabled {
-                            pushManager.registerForRemoteNotificationsIfEnabled(settings: settings)
-                        } else {
-                            let relayURL = settings.pushRelayURL
-                            let authToken = settings.pushRelayAuthToken
-                            let email = settings.account.email
-                            Task {
-                                await pushManager.unregister(
-                                    relayURL: relayURL,
-                                    authToken: authToken,
-                                    accountEmail: email
-                                )
-                            }
-                        }
-                    }
-                ))
-                .disabled(!settings.enableNotifications)
-                if settings.enablePushNotifications && settings.enableNotifications {
-                    TextField("Push relay URL", text: $settings.pushRelayURL)
-                        .keyboardType(.URL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    SecureField("Relay auth token (optional)", text: relayAuthTokenBinding)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    Button("Register device") {
-                        Task {
-                            if pushManager.deviceTokenHex == nil {
-                                pushManager.registerForRemoteNotificationsIfEnabled(settings: settings)
-                            } else {
-                                await pushManager.syncRegistration(settings: settings)
-                            }
-                        }
-                    }
-                    if let statusViewText = pushStatusText {
-                        Text(statusViewText)
-                            .font(.footnote)
-                            .foregroundStyle(pushStatusColor)
-                    }
-                }
-                Text("While the app is open, IMAP IDLE detects new mail immediately (or polls every 60 seconds if your server does not support IDLE). Background push notifications require a signed build with APNs enabled and your own push relay; your email password is never sent to the relay.")
+                Text("While the app is open, IMAP IDLE detects new mail immediately (or polls every 60 seconds if your server does not support IDLE). In the background, iOS does not allow always-on connections, so mail is checked via periodic background refresh scheduled by iOS.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
             Section("Backup & Restore") {
@@ -292,37 +247,15 @@ struct SettingsView: View {
 }
 
 extension SettingsView {
-    private var relayAuthTokenBinding: Binding<String> {
-        Binding(
-            get: { settings.pushRelayAuthToken },
-            set: { settings.pushRelayAuthToken = $0 }
-        )
-    }
-
     private var liveUpdateStatusText: LocalizedStringKey {
         switch service.idleStatus {
         case .idle: return "Active (IMAP IDLE)"
         case .connecting: return "Connecting…"
         case .polling: return "Polling every 60s"
+        case .waitingForNetwork: return "Waiting for network"
         case .error: return "Reconnecting"
         case .stopped: return "Disconnected"
         }
-    }
-
-    private var pushStatusText: String? {
-        switch pushManager.status {
-        case .idle: return nil
-        case .registering: return String(localized: "Registering…")
-        case .registered: return String(localized: "Registered with push relay")
-        case .relayNotConfigured: return String(localized: "Enter a valid relay URL")
-        case .failed(let reason): return reason
-        }
-    }
-
-    private var pushStatusColor: Color {
-        if case .failed = pushManager.status { return .red }
-        if case .relayNotConfigured = pushManager.status { return .orange }
-        return .secondary
     }
 
     /// Turning the lock off requires one successful authentication.

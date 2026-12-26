@@ -36,6 +36,19 @@ final class ImapIdleTests: XCTestCase {
         XCTAssertFalse(ImapClient.isByeLine("* OK Bye is just text"))
     }
 
+    func testUidNextParsing() {
+        XCTAssertEqual(ImapClient.uidNext(in: "* OK [UIDNEXT 1234] Predicted next UID"), 1234)
+        XCTAssertEqual(ImapClient.uidNext(in: "* ok [uidnext 7]"), 7)
+        XCTAssertNil(ImapClient.uidNext(in: "* OK [UIDVALIDITY 99]"))
+        XCTAssertNil(ImapClient.uidNext(in: "* 5 EXISTS"))
+    }
+
+    func testMailboxStateEquality() {
+        XCTAssertEqual(MailboxState(exists: 10, uidNext: 42), MailboxState(exists: 10, uidNext: 42))
+        XCTAssertNotEqual(MailboxState(exists: 10, uidNext: 42), MailboxState(exists: 10, uidNext: 43))
+        XCTAssertNotEqual(MailboxState(exists: 10, uidNext: 42), MailboxState(exists: 11, uidNext: 42))
+    }
+
     func testMailConnectionTimeoutDetection() {
         XCTAssertTrue(MailConnection.isTimeout(URLError(.timedOut)))
         XCTAssertTrue(MailConnection.isTimeout(NSError(domain: NSPOSIXErrorDomain, code: Int(POSIXError.ETIMEDOUT.rawValue))))

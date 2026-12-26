@@ -20,6 +20,11 @@ enum IdleOutcome: Equatable {
     case bye
 }
 
+struct MailboxState: Equatable {
+    var exists: Int
+    var uidNext: Int?
+}
+
 struct IdleNotSupportedError: LocalizedError {
     var errorDescription: String? { "IDLE not supported" }
 }
@@ -28,7 +33,12 @@ final class ImapClient {
     private let conn: MailConnection
     private var tagCounter = 0
     private(set) var selectedExists = 0
+    private(set) var selectedUidNext: Int?
     private(set) var capabilities: Set<String> = []
+
+    var mailboxState: MailboxState {
+        MailboxState(exists: selectedExists, uidNext: selectedUidNext)
+    }
 
     private init(conn: MailConnection) { self.conn = conn }
 
@@ -53,7 +63,9 @@ final class ImapClient {
         client.resetCapabilities() // discard pre-auth capabilities; re-learn from LOGIN OK or CAPABILITY
         try await client.run("LOGIN \(quote(account.email)) \(quote(password))")
         let result = try await body(client)
-        _ = try? await client.run("LOGOUT")
+        if !Task.isCancelled {
+            _ = try? await client.run("LOGOUT", timeout: 5)
+        }
         return result
     }
 
@@ -66,13 +78,13 @@ final class ImapClient {
     // MARK: Command plumbing
 
     @discardableResult
-    func run(_ command: String) async throws -> [ImapResponse] {
+    func run(_ command: String, timeout: TimeInterval = 30) async throws -> [ImapResponse] {
         tagCounter += 1
         let tag = "A\(tagCounter)"
-        try await conn.write("\(tag) \(command)\r\n")
+        try await conn.write("\(tag) \(command)\r\n", timeout: timeout)
         var untagged: [ImapResponse] = []
         while true {
-            let response = try await readLogicalLine()
+            let response = try await readLogicalLine(timeout: timeout)
             let text = response.text
             if text.hasPrefix(tag + " ") {
                 let status = String(text.dropFirst(tag.count + 1))
@@ -82,6 +94,7 @@ final class ImapClient {
             }
             if text.hasPrefix("* ") {
                 if let exists = Self.existsCount(text) { selectedExists = exists }
+                if let next = Self.uidNext(in: text) { selectedUidNext = next }
                 ingestCapabilities(from: text, allowBracketCode: false)
                 untagged.append(response)
             }
@@ -143,6 +156,13 @@ final class ImapClient {
         return upper == "* BYE" || upper.hasPrefix("* BYE ")
     }
 
+    static func uidNext(in line: String) -> Int? {
+        let upper = line.uppercased()
+        guard let open = upper.range(of: "[UIDNEXT ") else { return nil }
+        let digits = upper[open.upperBound...].prefix(while: { $0.isNumber })
+        return Int(digits)
+    }
+
     private static func existsCount(_ text: String) -> Int? {
         let parts = text.trimmingCharacters(in: .whitespacesAndNewlines)
             .split(whereSeparator: \.isWhitespace)
@@ -172,7 +192,12 @@ final class ImapClient {
 
     func select(_ folder: String, readOnly: Bool = false) async throws {
         selectedExists = 0
+        selectedUidNext = nil
         try await run("\(readOnly ? "EXAMINE" : "SELECT") \(Self.quote(folder))")
+    }
+
+    func noop() async throws {
+        try await run("NOOP", timeout: 15)
     }
 
     struct ListedFolder { var name: String; var attributes: [String] }
@@ -320,17 +345,18 @@ final class ImapClient {
     /// Waits in IDLE until the server reports a change, times out (so the caller can refresh IDLE
     /// before NATs drop the socket), or disconnects with BYE.
     /// Cancelling the surrounding task closes the connection.
-    func idle(maxSeconds: TimeInterval = 12 * 60) async throws -> IdleOutcome {
+    func idle(maxSeconds: TimeInterval = 9 * 60) async throws -> IdleOutcome {
         tagCounter += 1
         let tag = "A\(tagCounter)"
-        try await conn.write("\(tag) IDLE\r\n")
+        try await conn.write("\(tag) IDLE\r\n", timeout: 15)
         while true {
-            let cont = try await readLogicalLine().text
+            let cont = try await readLogicalLine(timeout: 15).text
             let trimmed = cont.trimmingCharacters(in: .whitespacesAndNewlines)
             if Self.isByeLine(trimmed) { return .bye }
             if trimmed.hasPrefix("+") { break }
             if trimmed.hasPrefix(tag + " ") || !trimmed.hasPrefix("* ") { throw IdleNotSupportedError() }
             if let exists = Self.existsCount(trimmed) { selectedExists = exists }
+            if let next = Self.uidNext(in: trimmed) { selectedUidNext = next }
         }
         var outcome: IdleOutcome = .timeout
         let deadline = Date().addingTimeInterval(maxSeconds)
@@ -341,6 +367,7 @@ final class ImapClient {
                 let line = try await readLogicalLine(timeout: remaining).text
                 if Self.isByeLine(line) { return .bye }
                 if let exists = Self.existsCount(line) { selectedExists = exists }
+                if let next = Self.uidNext(in: line) { selectedUidNext = next }
                 if Self.isIdleChangeLine(line) {
                     outcome = .changed
                     break
@@ -353,10 +380,13 @@ final class ImapClient {
             // Read timeout: fall through and end IDLE cleanly with DONE.
             outcome = .timeout
         }
-        try await conn.write("DONE\r\n")
+        try await conn.write("DONE\r\n", timeout: 15)
         while true {
-            let line = try await readLogicalLine().text
+            let line = try await readLogicalLine(timeout: 15).text
             if Self.isByeLine(line) { return .bye }
+            if let exists = Self.existsCount(line) { selectedExists = exists }
+            if let next = Self.uidNext(in: line) { selectedUidNext = next }
+            if Self.isIdleChangeLine(line) { outcome = .changed }
             if line.hasPrefix(tag + " ") { break }
         }
         return outcome

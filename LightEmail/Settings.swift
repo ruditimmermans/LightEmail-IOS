@@ -33,18 +33,10 @@ final class AppSettings: ObservableObject {
     @Published var signature: String { didSet { defaults.set(signature, forKey: "signature") } }
     @Published var requireLock: Bool { didSet { defaults.set(requireLock, forKey: "requireLock") } }
     @Published var enableNotifications: Bool { didSet { defaults.set(enableNotifications, forKey: "enableNotifications") } }
-    @Published var enablePushNotifications: Bool { didSet { defaults.set(enablePushNotifications, forKey: "enablePushNotifications") } }
-    @Published var pushRelayURL: String { didSet { defaults.set(pushRelayURL, forKey: "pushRelayURL") } }
 
     var password: String {
         get { Keychain.get("password") }
         set { Keychain.set(newValue, for: "password"); objectWillChange.send() }
-    }
-
-    /// Optional bearer token for authenticating with a self-hosted push relay. Stored in Keychain.
-    var pushRelayAuthToken: String {
-        get { Keychain.get("pushRelayAuthToken") }
-        set { Keychain.set(newValue, for: "pushRelayAuthToken"); objectWillChange.send() }
     }
 
     var accent: Color { useColorMode ? Self.postGreen : .primary }
@@ -62,8 +54,6 @@ final class AppSettings: ObservableObject {
         headerTextSize = d.object(forKey: "headerTextSize") as? Double ?? 18
         signature = d.string(forKey: "signature") ?? ""
         enableNotifications = d.object(forKey: "enableNotifications") as? Bool ?? true
-        enablePushNotifications = d.bool(forKey: "enablePushNotifications")
-        pushRelayURL = d.string(forKey: "pushRelayURL") ?? ""
         requireLock = d.object(forKey: "requireLock") as? Bool ?? true
     }
 
@@ -73,7 +63,7 @@ final class AppSettings: ObservableObject {
 
     var isConfigured: Bool { account.isConfigured && !password.isEmpty }
 
-    // MARK: Backup (password and relay auth token are intentionally never exported)
+    // MARK: Backup (password is intentionally never exported)
 
     struct Backup: Codable {
         var account: Account
@@ -84,14 +74,11 @@ final class AppSettings: ObservableObject {
         var headerTextSize: Double
         var signature: String
         var contacts: [Contact]
-        var enablePushNotifications: Bool?
-        var pushRelayURL: String?
     }
 
     func makeBackup(contacts: [Contact]) -> Backup {
         Backup(account: account, themeMode: themeMode.rawValue, blackMode: blackMode, useColorMode: useColorMode,
-               textSize: textSize, headerTextSize: headerTextSize, signature: signature, contacts: contacts,
-               enablePushNotifications: enablePushNotifications, pushRelayURL: pushRelayURL)
+               textSize: textSize, headerTextSize: headerTextSize, signature: signature, contacts: contacts)
     }
 
     func apply(_ b: Backup) {
@@ -102,8 +89,6 @@ final class AppSettings: ObservableObject {
         textSize = b.textSize
         headerTextSize = b.headerTextSize
         signature = b.signature
-        if let enablePush = b.enablePushNotifications { enablePushNotifications = enablePush }
-        if let relayURL = b.pushRelayURL { pushRelayURL = relayURL }
     }
 }
 

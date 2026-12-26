@@ -111,14 +111,7 @@
 "Active (IMAP IDLE)" = "Actief (IMAP IDLE)";
 "Connecting…" = "Verbinden…";
 "Polling every 60s" = "Controleren elke 60 s";
+"Waiting for network" = "Wachten op netwerk";
 "Disconnected" = "Verbroken";
 "Reconnecting" = "Opnieuw verbinden";
-"Push notifications (APNs)" = "Pushmeldingen (APNs)";
-"Push relay URL" = "Push-relay-URL";
-"Relay auth token (optional)" = "Relay-auth-token (optioneel)";
-"Register device" = "Apparaat registreren";
-"Registered with push relay" = "Geregistreerd bij push-relay";
-"Registering…" = "Registreren…";
-"Enter a valid relay URL" = "Voer een geldige relay-URL in";
-"Relay returned HTTP %lld" = "Relay gaf HTTP %lld terug";
-"While the app is open, IMAP IDLE detects new mail immediately (or polls every 60 seconds if your server does not support IDLE). Background push notifications require a signed build with APNs enabled and your own push relay; your email password is never sent to the relay." = "Zolang de app open is, detecteert IMAP IDLE nieuwe e-mail direct (of controleert elke 60 seconden als je server geen IDLE ondersteunt). Pushmeldingen op de achtergrond vereisen een ondertekende build met APNs en een eigen push-relay; je e-mailwachtwoord wordt nooit naar de relay verzonden.";
+"While the app is open, IMAP IDLE detects new mail immediately (or polls every 60 seconds if your server does not support IDLE). In the background, iOS does not allow always-on connections, so mail is checked via periodic background refresh scheduled by iOS." = "Zolang de app open is, detecteert IMAP IDLE nieuwe e-mail direct (of controleert elke 60 seconden als je server geen IDLE ondersteunt). Op de achtergrond staat iOS geen permanente verbindingen toe, dus e-mail wordt gecontroleerd via de periodieke achtergrondverversing van iOS.";

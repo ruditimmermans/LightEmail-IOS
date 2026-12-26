@@ -35,12 +35,6 @@ LightEmail is primarily made for personal use; I only want to share the tool wit
 * No advertisements
 * No analytics and no tracking
 
-## Differences from Android
-
-* No always-on push service: iOS does not allow it. New mail is detected via IMAP IDLE while the app is open, and by periodic background refresh scheduled by iOS, with local notifications.
-* No battery/hibernation settings, app icon style switch or GitHub update checker (not applicable on iOS).
-* No Google Contacts import (iOS Contacts is used instead).
-
 ## Building
 
 The Xcode project is generated with [XcodeGen](https://github.com/yonaskolb/XcodeGen) (macOS):
@@ -50,11 +44,6 @@ brew install xcodegen
 xcodegen generate
 open LightEmail.xcodeproj
 ```
-
-### Unsigned IPA from GitHub Actions
-
-The `Build unsigned IPA` workflow (`.github/workflows/build-ipa.yml`) runs on every push to `main` and can be started manually from the Actions tab (Run workflow). It generates the project, builds for `iphoneos` with code signing disabled and uploads `PosteoMail-unsigned.ipa` as the `PosteoMail-unsigned-ipa` artifact. The IPA is unsigned: re-sign it yourself (for example with AltStore, Sideloadly or your own certificate) before installing it on a device.
-
 Requires Xcode 15+ and iOS 17+. There are no third-party dependencies: IMAP, SMTP and MIME handling are implemented in `LightEmail/Mail`.
 
 ## License

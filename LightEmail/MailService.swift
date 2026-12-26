@@ -368,7 +368,6 @@ final class MailService: ObservableObject {
                     }
                     if changed {
                         await self.syncInbox()
-                        if self.currentFolder.uppercased() == "INBOX" { await self.refreshEmails(showLoading: false) }
                     }
                 } catch {
                     if Task.isCancelled { return }

@@ -473,6 +473,15 @@ final class MailService: ObservableObject {
         Task { [weak self] in
             guard let self else { return }
             await self.syncInbox()
+
+            // Continue polling during the ~25s background transition window granted by iOS
+            let deadline = Date().addingTimeInterval(25)
+            while Date() < deadline && UIApplication.shared.applicationState == .background && self.backgroundTaskID != .invalid {
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                guard UIApplication.shared.applicationState == .background && self.backgroundTaskID != .invalid else { break }
+                await self.syncInbox()
+            }
+
             if UIApplication.shared.applicationState == .background {
                 self.endBackgroundTaskAssertion()
             }
@@ -831,10 +840,10 @@ final class MailService: ObservableObject {
             return
         }
         let refreshRequest = BGAppRefreshTaskRequest(identifier: Self.refreshTaskId)
-        refreshRequest.earliestBeginDate = Date(timeIntervalSinceNow: 15 * 60)
+        refreshRequest.earliestBeginDate = Date(timeIntervalSinceNow: 60)
 
         let processingRequest = BGProcessingTaskRequest(identifier: Self.processingTaskId)
-        processingRequest.earliestBeginDate = Date(timeIntervalSinceNow: 15 * 60)
+        processingRequest.earliestBeginDate = Date(timeIntervalSinceNow: 60)
         processingRequest.requiresNetworkConnectivity = true
 
         do {
@@ -842,12 +851,30 @@ final class MailService: ObservableObject {
             try? BGTaskScheduler.shared.submit(processingRequest)
             UserDefaults.standard.removeObject(forKey: bgLastSubmitErrorKey)
             backgroundRefreshLastSubmitError = nil
-            bgLogger.debug("Scheduled BGAppRefreshTask and BGProcessingTask")
+            bgLogger.debug("Scheduled BGAppRefreshTask and BGProcessingTask with earliestBeginDate=60s")
         } catch {
             let message = error.localizedDescription
             UserDefaults.standard.set(message, forKey: bgLastSubmitErrorKey)
             backgroundRefreshLastSubmitError = message
             bgLogger.error("Failed to schedule BGAppRefreshTask: \(message, privacy: .public)")
+        }
+    }
+
+    func sendTestNotification() {
+        let content = UNMutableNotificationContent()
+        content.title = String(localized: "Light Mail Notification Test")
+        content.body = String(localized: "Background notifications are working properly.")
+        content.sound = NotificationSound.notificationSound
+        content.badge = NSNumber(value: inboxUnreadCount())
+
+        let request = UNNotificationRequest(
+            identifier: "test-notification-\(Date().timeIntervalSince1970)",
+            content: content,
+            trigger: UNTimeIntervalNotificationTrigger(timeInterval: 3, repeats: false))
+        UNUserNotificationCenter.current().add(request) { error in
+            if let error {
+                Task { @MainActor in self.errorMessage = error.localizedDescription }
+            }
         }
     }
 

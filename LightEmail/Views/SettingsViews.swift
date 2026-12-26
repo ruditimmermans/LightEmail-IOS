@@ -224,6 +224,9 @@ struct SettingsView: View {
                         }
                     }
                 }
+                Button("Test Notification (Locks screen / 3s)") {
+                    service.sendTestNotification()
+                }
                 Text("While the app is open, IMAP IDLE detects new mail immediately (or polls every 60 seconds if your server does not support IDLE). In the background, iOS does not allow always-on connections, so mail is checked via periodic background refresh scheduled by iOS. Swiping the app closed in the App Switcher disables background refresh until you open it again.")
                     .font(.footnote).foregroundStyle(.secondary)
             }

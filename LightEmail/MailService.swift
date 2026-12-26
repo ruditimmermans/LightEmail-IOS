@@ -457,17 +457,14 @@ final class MailService: ObservableObject {
     }
 
     func handleAppDidEnterBackground() {
+        stopIdle()
         scheduleBackgroundRefresh()
-        guard settings.isConfigured else {
-            stopIdle()
-            return
-        }
+        guard settings.isConfigured else { return }
 
         endBackgroundTaskAssertion()
         let app = UIApplication.shared
         backgroundTaskID = app.beginBackgroundTask(withName: "com.light.lightemail.backgroundSync") { [weak self] in
             Task { @MainActor [weak self] in
-                self?.stopIdle()
                 self?.endBackgroundTaskAssertion()
             }
         }

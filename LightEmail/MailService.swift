@@ -30,6 +30,7 @@ enum IdleStatus: Equatable {
 final class MailService: ObservableObject {
     static let shared = MailService()
     static let refreshTaskId = "com.light.lightemail.refresh"
+    static let refreshTaskId2 = "com.light.lightemail.refresh2"
     static let processingTaskId = "com.light.lightemail.processing"
     private static let syncLimit = 50
     private static let fallbackPollSeconds: UInt64 = 60
@@ -457,8 +458,15 @@ final class MailService: ObservableObject {
         }
     }
 
+    func resetActiveSyncTask() {
+        activeInboxSyncTask?.cancel()
+        activeInboxSyncTask = nil
+        inboxSyncPending = false
+    }
+
     func handleAppDidEnterBackground() {
         stopIdle()
+        resetActiveSyncTask()
         scheduleBackgroundRefresh()
         guard settings.isConfigured else { return }
 
@@ -479,6 +487,7 @@ final class MailService: ObservableObject {
             while Date() < deadline && UIApplication.shared.applicationState == .background && self.backgroundTaskID != .invalid {
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
                 guard UIApplication.shared.applicationState == .background && self.backgroundTaskID != .invalid else { break }
+                self.resetActiveSyncTask()
                 await self.syncInbox()
             }
 
@@ -839,19 +848,23 @@ final class MailService: ObservableObject {
             backgroundRefreshLastSubmitError = nil
             return
         }
-        let refreshRequest = BGAppRefreshTaskRequest(identifier: Self.refreshTaskId)
-        refreshRequest.earliestBeginDate = Date(timeIntervalSinceNow: 60)
+        let refreshRequest1 = BGAppRefreshTaskRequest(identifier: Self.refreshTaskId)
+        refreshRequest1.earliestBeginDate = Date(timeIntervalSinceNow: 60)
+
+        let refreshRequest2 = BGAppRefreshTaskRequest(identifier: Self.refreshTaskId2)
+        refreshRequest2.earliestBeginDate = Date(timeIntervalSinceNow: 300)
 
         let processingRequest = BGProcessingTaskRequest(identifier: Self.processingTaskId)
         processingRequest.earliestBeginDate = Date(timeIntervalSinceNow: 60)
         processingRequest.requiresNetworkConnectivity = true
 
         do {
-            try BGTaskScheduler.shared.submit(refreshRequest)
+            try BGTaskScheduler.shared.submit(refreshRequest1)
+            try? BGTaskScheduler.shared.submit(refreshRequest2)
             try? BGTaskScheduler.shared.submit(processingRequest)
             UserDefaults.standard.removeObject(forKey: bgLastSubmitErrorKey)
             backgroundRefreshLastSubmitError = nil
-            bgLogger.debug("Scheduled BGAppRefreshTask and BGProcessingTask with earliestBeginDate=60s")
+            bgLogger.debug("Scheduled multi-lane BGAppRefreshTask & BGProcessingTask")
         } catch {
             let message = error.localizedDescription
             UserDefaults.standard.set(message, forKey: bgLastSubmitErrorKey)

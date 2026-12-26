@@ -25,6 +25,34 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             }
             let completion = TaskCompletionGuard(task: task)
             let work = Task { @MainActor in
+                MailService.shared.resetActiveSyncTask()
+                MailService.shared.scheduleBackgroundRefresh()
+                let success = await MailService.shared.syncInbox()
+                if completion.tryBegin() {
+                    MailService.shared.recordBackgroundRefreshAttempt(outcome: success ? .success : .failed)
+                    completion.finish(success: success)
+                }
+            }
+            task.expirationHandler = {
+                work.cancel()
+                if completion.tryBegin() {
+                    MailService.persistBackgroundRefreshAttempt(outcome: .expired)
+                    completion.finish(success: false)
+                }
+            }
+        }
+
+        _ = BGTaskScheduler.shared.register(
+            forTaskWithIdentifier: MailService.refreshTaskId2,
+            using: nil
+        ) { task in
+            guard let task = task as? BGAppRefreshTask else {
+                task.setTaskCompleted(success: false)
+                return
+            }
+            let completion = TaskCompletionGuard(task: task)
+            let work = Task { @MainActor in
+                MailService.shared.resetActiveSyncTask()
                 MailService.shared.scheduleBackgroundRefresh()
                 let success = await MailService.shared.syncInbox()
                 if completion.tryBegin() {
@@ -51,6 +79,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             }
             let completion = TaskCompletionGuard(task: task)
             let work = Task { @MainActor in
+                MailService.shared.resetActiveSyncTask()
                 MailService.shared.scheduleBackgroundRefresh()
                 let success = await MailService.shared.syncInbox()
                 if completion.tryBegin() {
@@ -79,6 +108,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         performFetchWithCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void
     ) {
         Task { @MainActor in
+            MailService.shared.resetActiveSyncTask()
             let success = await MailService.shared.syncInbox()
             completionHandler(success ? .newData : .noData)
         }

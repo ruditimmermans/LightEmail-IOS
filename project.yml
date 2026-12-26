@@ -27,6 +27,7 @@ targets:
         NSContactsUsageDescription: Import email addresses into the local address book.
         BGTaskSchedulerPermittedIdentifiers:
           - com.light.lightemail.refresh
+          - com.light.lightemail.refresh2
           - com.light.lightemail.processing
         UIBackgroundModes:
           - fetch

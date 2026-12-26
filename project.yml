@@ -17,13 +17,13 @@ targets:
     info:
       path: LightEmail/Info.plist
       properties:
-        CFBundleDisplayName: Posteo Mail
+        CFBundleDisplayName: Light Mail
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
-        NSFaceIDUsageDescription: Unlock Posteo Mail with Face ID.
+        NSFaceIDUsageDescription: Unlock Light Mail with Face ID.
         NSContactsUsageDescription: Import email addresses into the local address book.
         BGTaskSchedulerPermittedIdentifiers:
           - com.light.lightemail.refresh
@@ -32,7 +32,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.light.lightemail
-        PRODUCT_NAME: PosteoMail
+        PRODUCT_NAME: LightMail
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         GENERATE_INFOPLIST_FILE: NO
     scheme:

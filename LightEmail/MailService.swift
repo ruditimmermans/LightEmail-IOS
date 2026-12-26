@@ -174,7 +174,7 @@ final class MailService: ObservableObject {
         defer { isLoading = false }
         do {
             let fresh = try await sync(folder: currentFolder)
-            if currentFolder.uppercased() == "INBOX" { notify(about: fresh) }
+            if currentFolder.uppercased() == "INBOX" { await notify(about: fresh) }
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -186,7 +186,7 @@ final class MailService: ObservableObject {
         guard settings.isConfigured else { return false }
         let inbox = ImapFolders.inbox(in: folders)
         do {
-            notify(about: try await sync(folder: inbox))
+            await notify(about: try await sync(folder: inbox))
             return true
         } catch {
             return false
@@ -421,8 +421,9 @@ final class MailService: ObservableObject {
         UNUserNotificationCenter.current().setBadgeCount(count) { _ in }
     }
 
-    private func notify(about fresh: [EmailMessage]) {
-        updateAppBadge()
+    private func notify(about fresh: [EmailMessage]) async {
+        let count = settings.isConfigured ? inboxUnreadCount() : 0
+        try? await UNUserNotificationCenter.current().setBadgeCount(count)
         let defaults = UserDefaults.standard
         let last = defaults.object(forKey: "lastNotifiedUid") as? Int
         let newest = (cache[ImapFolders.inbox(in: folders)] ?? fresh).map(\.uid).max() ?? fresh.map(\.uid).max()
@@ -440,8 +441,8 @@ final class MailService: ObservableObject {
             : String(localized: "\(unseen.count) new emails")
         content.body = latest.subject
         content.sound = NotificationSound.notificationSound
-        content.badge = NSNumber(value: inboxUnreadCount())
-        UNUserNotificationCenter.current().add(
+        content.badge = NSNumber(value: count)
+        try? await UNUserNotificationCenter.current().add(
             UNNotificationRequest(identifier: "new-mail", content: content, trigger: nil))
     }
 

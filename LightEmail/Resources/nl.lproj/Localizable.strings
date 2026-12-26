@@ -10,7 +10,7 @@
 "Enter a recipient" = "Voer een ontvanger in";
 "New Email from %@" = "Nieuwe e-mail van %@";
 "%lld new emails" = "%lld nieuwe e-mails";
-"Posteo Mail is locked" = "Posteo Mail is vergrendeld";
+"Light Mail is locked" = "Light Mail is vergrendeld";
 "Unlock" = "Ontgrendelen";
 "Unlock your email" = "Ontgrendel je e-mail";
 "Error" = "Fout";

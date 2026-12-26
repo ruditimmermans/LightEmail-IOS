@@ -55,13 +55,13 @@ jobs:
       - name: Package unsigned IPA
         run: |
           mkdir Payload
-          cp -R build/Build/Products/Release-iphoneos/PosteoMail.app Payload/
-          zip -qry PosteoMail-unsigned.ipa Payload
+          cp -R build/Build/Products/Release-iphoneos/LightMail.app Payload/
+          zip -qry LightMail-unsigned.ipa Payload
 
       - uses: actions/upload-artifact@v7
         with:
-          name: PosteoMail-unsigned-ipa
-          path: PosteoMail-unsigned.ipa
+          name: LightMail-unsigned-ipa
+          path: LightMail-unsigned.ipa
           compression-level: 0
 
       - uses: actions/upload-artifact@v7

@@ -50,6 +50,7 @@ struct LightEmailApp: App {
                 case .active:
                     service.requestNotificationPermission()
                     service.updateAppBadge()
+                    service.scheduleBackgroundRefresh()
                     service.startIdle()
                 default:
                     break
@@ -89,7 +90,7 @@ struct LockView: View {
             Rectangle().fill(.background).ignoresSafeArea()
             VStack(spacing: 20) {
                 Image(systemName: "lock.fill").font(.system(size: 44))
-                Text("Posteo Mail is locked")
+                Text("Light Mail is locked")
                 if failed {
                     Button("Unlock") { authenticate() }.buttonStyle(.bordered)
                 }

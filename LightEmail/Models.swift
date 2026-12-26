@@ -46,13 +46,46 @@ struct FolderInfo: Codable, Hashable, Identifiable {
     }
 }
 
+enum SecurityMode: String, Codable, CaseIterable, Identifiable {
+    case sslTls
+    case startTls
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .sslTls: return "SSL/TLS"
+        case .startTls: return "STARTTLS"
+        }
+    }
+}
+
 struct Account: Codable, Equatable {
     var email = ""
     var imapHost = ""
+    var imapPort = 993
+    var imapSecurity: SecurityMode = .sslTls
     var smtpHost = ""
     var smtpPort = 465
+    var smtpSecurity: SecurityMode = .sslTls
     var senderName = ""
     var isConfigured: Bool { !email.isEmpty && !imapHost.isEmpty && !smtpHost.isEmpty }
+}
+
+extension Account {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        email = try c.decodeIfPresent(String.self, forKey: .email) ?? ""
+        imapHost = try c.decodeIfPresent(String.self, forKey: .imapHost) ?? ""
+        imapPort = try c.decodeIfPresent(Int.self, forKey: .imapPort) ?? 993
+        imapSecurity = try c.decodeIfPresent(SecurityMode.self, forKey: .imapSecurity) ?? .sslTls
+        smtpHost = try c.decodeIfPresent(String.self, forKey: .smtpHost) ?? ""
+        let decodedSmtpPort = try c.decodeIfPresent(Int.self, forKey: .smtpPort) ?? 465
+        smtpPort = decodedSmtpPort
+        smtpSecurity = try c.decodeIfPresent(SecurityMode.self, forKey: .smtpSecurity)
+            ?? (decodedSmtpPort == 465 ? .sslTls : .startTls)
+        senderName = try c.decodeIfPresent(String.self, forKey: .senderName) ?? ""
+    }
 }
 
 struct OutgoingAttachment {

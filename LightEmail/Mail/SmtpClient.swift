@@ -5,9 +5,9 @@ final class SmtpClient {
 
     private init(conn: MailConnection) { self.conn = conn }
 
-    /// Port 465 uses implicit TLS, anything else uses STARTTLS (like the Android app).
+    /// Connects using the account's configured SSL/TLS or STARTTLS security mode.
     static func send(account: Account, password: String, recipients: [String], message: Data) async throws {
-        let implicit = account.smtpPort == 465
+        let implicit = account.smtpSecurity == .sslTls
         let conn = MailConnection(host: account.smtpHost, port: account.smtpPort, implicitTLS: implicit)
         let client = SmtpClient(conn: conn)
         defer { conn.close() }

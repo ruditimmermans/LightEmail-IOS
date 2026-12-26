@@ -103,3 +103,7 @@
 "Require Face ID / passcode" = "Face ID / Code verlangen";
 "When turned off, the app opens without asking for Face ID or your passcode." = "Wenn deaktiviert, öffnet sich die App ohne Face ID- oder Code-Abfrage.";
 "Confirm to turn off the app lock" = "Bestätigen, um die App-Sperre zu deaktivieren";
+"IMAP Port" = "IMAP-Port";
+"IMAP Security" = "IMAP-Verschlüsselung";
+"SMTP Security" = "SMTP-Verschlüsselung";
+"Enter valid port numbers (1-65535)." = "Gültige Portnummern eingeben (1-65535).";

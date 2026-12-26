@@ -103,3 +103,7 @@
 "Require Face ID / passcode" = "Face ID / toegangscode vereisen";
 "When turned off, the app opens without asking for Face ID or your passcode." = "Indien uitgeschakeld opent de app zonder te vragen om Face ID of je toegangscode.";
 "Confirm to turn off the app lock" = "Bevestig om de appvergrendeling uit te schakelen";
+"IMAP Port" = "IMAP-poort";
+"IMAP Security" = "IMAP-beveiliging";
+"SMTP Security" = "SMTP-beveiliging";
+"Enter valid port numbers (1-65535)." = "Voer geldige poortnummers in (1-65535).";

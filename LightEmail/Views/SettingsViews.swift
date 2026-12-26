@@ -19,8 +19,11 @@ struct AccountSetupView: View {
     @State private var email = ""
     @State private var password = ""
     @State private var imapHost = ""
+    @State private var imapPort = "993"
+    @State private var imapSecurity: SecurityMode = .sslTls
     @State private var smtpHost = ""
     @State private var smtpPort = "465"
+    @State private var smtpSecurity: SecurityMode = .sslTls
     @State private var senderName = ""
     @State private var showPassword = false
     @State private var busy = false
@@ -43,11 +46,18 @@ struct AccountSetupView: View {
                 }
                 TextField("IMAP Server", text: $imapHost)
                     .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                TextField("IMAP Port", text: $imapPort).keyboardType(.numberPad)
+                Picker("IMAP Security", selection: imapSecurityBinding) {
+                    ForEach(SecurityMode.allCases) { Text($0.title).tag($0) }
+                }
             }
             Section("SMTP Settings") {
                 TextField("SMTP Server", text: $smtpHost)
                     .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
                 TextField("SMTP Port", text: $smtpPort).keyboardType(.numberPad)
+                Picker("SMTP Security", selection: smtpSecurityBinding) {
+                    ForEach(SecurityMode.allCases) { Text($0.title).tag($0) }
+                }
                 TextField("Sender Name", text: $senderName)
             }
             if let error { Section { Text(error).foregroundStyle(.red) } }
@@ -70,20 +80,56 @@ struct AccountSetupView: View {
         .onAppear {
             let a = settings.account
             guard !a.email.isEmpty, email.isEmpty else { return }
-            email = a.email; imapHost = a.imapHost; smtpHost = a.smtpHost
-            smtpPort = String(a.smtpPort); senderName = a.senderName
+            email = a.email
+            imapHost = a.imapHost
+            imapPort = String(a.imapPort)
+            imapSecurity = a.imapSecurity
+            smtpHost = a.smtpHost
+            smtpPort = String(a.smtpPort)
+            smtpSecurity = a.smtpSecurity
+            senderName = a.senderName
             password = settings.password
         }
     }
 
+    private var imapSecurityBinding: Binding<SecurityMode> {
+        Binding(
+            get: { imapSecurity },
+            set: { mode in
+                imapSecurity = mode
+                if mode == .sslTls && imapPort == "143" { imapPort = "993" }
+                else if mode == .startTls && imapPort == "993" { imapPort = "143" }
+            }
+        )
+    }
+
+    private var smtpSecurityBinding: Binding<SecurityMode> {
+        Binding(
+            get: { smtpSecurity },
+            set: { mode in
+                smtpSecurity = mode
+                if mode == .sslTls && smtpPort == "587" { smtpPort = "465" }
+                else if mode == .startTls && smtpPort == "465" { smtpPort = "587" }
+            }
+        )
+    }
+
     private func save() {
-        busy = true
         error = nil
-        var account = Account(email: email.trimmingCharacters(in: .whitespaces),
+        guard let validImapPort = Int(imapPort.trimmingCharacters(in: .whitespaces)), (1...65535).contains(validImapPort),
+              let validSmtpPort = Int(smtpPort.trimmingCharacters(in: .whitespaces)), (1...65535).contains(validSmtpPort) else {
+            error = String(localized: "Enter valid port numbers (1-65535).")
+            return
+        }
+        busy = true
+        let account = Account(email: email.trimmingCharacters(in: .whitespaces),
                               imapHost: imapHost.trimmingCharacters(in: .whitespaces),
+                              imapPort: validImapPort,
+                              imapSecurity: imapSecurity,
                               smtpHost: smtpHost.trimmingCharacters(in: .whitespaces),
-                              smtpPort: Int(smtpPort) ?? 465, senderName: senderName)
-        account.senderName = senderName.trimmingCharacters(in: .whitespaces)
+                              smtpPort: validSmtpPort,
+                              smtpSecurity: smtpSecurity,
+                              senderName: senderName.trimmingCharacters(in: .whitespaces))
         Task {
             do {
                 try await service.verifyAndSave(account: account, password: password)

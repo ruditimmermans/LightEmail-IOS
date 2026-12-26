@@ -24,10 +24,15 @@ final class ImapClient {
     /// Opens a session, runs `body`, and always closes the connection.
     static func withSession<T>(account: Account, password: String,
                                _ body: (ImapClient) async throws -> T) async throws -> T {
-        let conn = MailConnection(host: account.imapHost, port: 993, implicitTLS: true)
+        let implicit = account.imapSecurity == .sslTls
+        let conn = MailConnection(host: account.imapHost, port: account.imapPort, implicitTLS: implicit)
         let client = ImapClient(conn: conn)
         defer { conn.close() }
         _ = try await conn.readLine() // greeting
+        if !implicit {
+            try await client.run("STARTTLS")
+            conn.startTLS()
+        }
         try await client.run("LOGIN \(quote(account.email)) \(quote(password))")
         let result = try await body(client)
         _ = try? await client.run("LOGOUT")

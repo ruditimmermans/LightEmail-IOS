@@ -30,6 +30,7 @@ enum IdleStatus: Equatable {
 final class MailService: ObservableObject {
     static let shared = MailService()
     static let refreshTaskId = "com.light.lightemail.refresh"
+    static let processingTaskId = "com.light.lightemail.processing"
     private static let syncLimit = 50
     private static let fallbackPollSeconds: UInt64 = 60
     private static let idleRefreshSeconds: TimeInterval = 9 * 60
@@ -829,13 +830,19 @@ final class MailService: ObservableObject {
             backgroundRefreshLastSubmitError = nil
             return
         }
-        let request = BGAppRefreshTaskRequest(identifier: Self.refreshTaskId)
-        request.earliestBeginDate = Date(timeIntervalSinceNow: 15 * 60)
+        let refreshRequest = BGAppRefreshTaskRequest(identifier: Self.refreshTaskId)
+        refreshRequest.earliestBeginDate = Date(timeIntervalSinceNow: 15 * 60)
+
+        let processingRequest = BGProcessingTaskRequest(identifier: Self.processingTaskId)
+        processingRequest.earliestBeginDate = Date(timeIntervalSinceNow: 15 * 60)
+        processingRequest.requiresNetworkConnectivity = true
+
         do {
-            try BGTaskScheduler.shared.submit(request)
+            try BGTaskScheduler.shared.submit(refreshRequest)
+            try? BGTaskScheduler.shared.submit(processingRequest)
             UserDefaults.standard.removeObject(forKey: bgLastSubmitErrorKey)
             backgroundRefreshLastSubmitError = nil
-            bgLogger.debug("Scheduled BGAppRefreshTask earliestBeginDate=\(String(describing: request.earliestBeginDate), privacy: .public)")
+            bgLogger.debug("Scheduled BGAppRefreshTask and BGProcessingTask")
         } catch {
             let message = error.localizedDescription
             UserDefaults.standard.set(message, forKey: bgLastSubmitErrorKey)

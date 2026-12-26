@@ -2,15 +2,17 @@ import SwiftUI
 import UIKit
 import BackgroundTasks
 import LocalAuthentication
+import UserNotifications
 import os
 
-final class AppDelegate: NSObject, UIApplicationDelegate {
+final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     private static let logger = Logger(subsystem: "com.light.lightemail", category: "BackgroundRefresh")
 
     func application(
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
+        UNUserNotificationCenter.current().delegate = self
         let registered = BGTaskScheduler.shared.register(
             forTaskWithIdentifier: MailService.refreshTaskId,
             using: nil
@@ -41,6 +43,13 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         }
         MailService.shared.setBackgroundRefreshRegistered(registered)
         return true
+    }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification
+    ) async -> UNNotificationPresentationOptions {
+        return [.banner, .sound, .badge]
     }
 }
 

@@ -63,6 +63,7 @@ final class MailService: ObservableObject {
     private var inboxSyncPending = false
     private var hasActivatedOnce = false
     private var serverSupportsIdle: Bool?
+    private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
 
     private init() {
         cache = LocalStore.load([String: [EmailMessage]].self, name: "emails.json") ?? [:]
@@ -439,6 +440,7 @@ final class MailService: ObservableObject {
     }
 
     func handleAppDidBecomeActive() {
+        endBackgroundTaskAssertion()
         refreshBackgroundRefreshStatus()
         let shouldSyncOnResume = hasActivatedOnce
         hasActivatedOnce = true
@@ -455,8 +457,35 @@ final class MailService: ObservableObject {
     }
 
     func handleAppDidEnterBackground() {
-        stopIdle()
         scheduleBackgroundRefresh()
+        guard settings.isConfigured else {
+            stopIdle()
+            return
+        }
+
+        endBackgroundTaskAssertion()
+        let app = UIApplication.shared
+        backgroundTaskID = app.beginBackgroundTask(withName: "com.light.lightemail.backgroundSync") { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.stopIdle()
+                self?.endBackgroundTaskAssertion()
+            }
+        }
+
+        Task { [weak self] in
+            guard let self else { return }
+            await self.syncInbox()
+            if UIApplication.shared.applicationState == .background {
+                self.endBackgroundTaskAssertion()
+            }
+        }
+    }
+
+    private func endBackgroundTaskAssertion() {
+        if backgroundTaskID != .invalid {
+            UIApplication.shared.endBackgroundTask(backgroundTaskID)
+            backgroundTaskID = .invalid
+        }
     }
 
     func startIdle() {
@@ -714,15 +743,22 @@ final class MailService: ObservableObject {
         try? await UNUserNotificationCenter.current().setBadgeCount(count)
         let defaults = UserDefaults.standard
         let last = defaults.object(forKey: "lastNotifiedUid") as? Int
-        let newest = (cache[ImapFolders.inbox(in: folders)] ?? fresh).map(\.uid).max() ?? fresh.map(\.uid).max()
+        let inboxName = ImapFolders.inbox(in: folders)
+        let inboxEmails = cache[inboxName] ?? fresh
+        let newest = inboxEmails.map(\.uid).max() ?? fresh.map(\.uid).max()
         guard let newest else { return }
         defer { defaults.set(max(newest, last ?? 0), forKey: "lastNotifiedUid") }
         guard let last else { return }
-        let unseen = fresh.filter { $0.uid > last }.sorted { $0.uid > $1.uid }
+
+        let unreadFromCache = inboxEmails.filter { !$0.isRead && $0.uid > last }
+        let candidateMap = Dictionary(grouping: fresh + unreadFromCache, by: \.uid)
+        let unseen = candidateMap.values.compactMap(\.first).sorted { $0.uid > $1.uid }
+
         guard let latest = unseen.first else { return }
         guard settings.enableNotifications else { return }
         let inForeground = UIApplication.shared.applicationState == .active
         if inForeground, NotificationSound.play() { return }
+
         let content = UNMutableNotificationContent()
         content.title = unseen.count == 1
             ? String(localized: "New Email from \(MimeText.displayName(latest.sender))")
@@ -730,8 +766,10 @@ final class MailService: ObservableObject {
         content.body = latest.subject
         content.sound = NotificationSound.notificationSound
         content.badge = NSNumber(value: count)
+
+        let requestIdentifier = "email-\(latest.id)"
         try? await UNUserNotificationCenter.current().add(
-            UNNotificationRequest(identifier: "new-mail", content: content, trigger: nil))
+            UNNotificationRequest(identifier: requestIdentifier, content: content, trigger: nil))
     }
 
     func setBackgroundRefreshRegistered(_ registered: Bool) {

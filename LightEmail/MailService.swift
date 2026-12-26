@@ -4,6 +4,18 @@ import Network
 import Contacts
 import UserNotifications
 import BackgroundTasks
+import os
+
+private let bgLogger = Logger(subsystem: "com.light.lightemail", category: "BackgroundRefresh")
+private let bgLastAttemptDateKey = "bgLastRefreshDate"
+private let bgLastAttemptOutcomeKey = "bgLastRefreshOutcome"
+private let bgLastSubmitErrorKey = "bgLastSubmitError"
+
+enum BackgroundRefreshOutcome: String, Equatable {
+    case success
+    case failed
+    case expired
+}
 
 enum IdleStatus: Equatable {
     case stopped
@@ -32,6 +44,11 @@ final class MailService: ObservableObject {
     @Published var errorMessage: String?
     @Published var contacts: [Contact] = []
     @Published private(set) var idleStatus: IdleStatus = .stopped
+    @Published private(set) var backgroundRefreshRegistered = true
+    @Published private(set) var backgroundRefreshStatus: UIBackgroundRefreshStatus = UIApplication.shared.backgroundRefreshStatus
+    @Published private(set) var backgroundRefreshLastAttempt: Date?
+    @Published private(set) var backgroundRefreshLastOutcome: BackgroundRefreshOutcome?
+    @Published private(set) var backgroundRefreshLastSubmitError: String?
 
     private var cache: [String: [EmailMessage]] = [:]
     private var folderAttributes: [String: [String]] = [:]
@@ -53,6 +70,7 @@ final class MailService: ObservableObject {
         folderAttributes = LocalStore.load([String: [String]].self, name: "folderAttributes.json") ?? [:]
         contacts = LocalStore.load([Contact].self, name: "contacts.json") ?? []
         emails = cache[currentFolder] ?? []
+        reloadBackgroundRefreshDiagnostics()
     }
 
     var account: Account { settings.account }
@@ -88,6 +106,13 @@ final class MailService: ObservableObject {
         settings.password = ""
         settings.account = Account()
         UserDefaults.standard.removeObject(forKey: "lastNotifiedUid")
+        UserDefaults.standard.removeObject(forKey: bgLastAttemptDateKey)
+        UserDefaults.standard.removeObject(forKey: bgLastAttemptOutcomeKey)
+        UserDefaults.standard.removeObject(forKey: bgLastSubmitErrorKey)
+        BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.refreshTaskId)
+        backgroundRefreshLastAttempt = nil
+        backgroundRefreshLastOutcome = nil
+        backgroundRefreshLastSubmitError = nil
         currentFolder = "INBOX"
         updateAppBadge()
     }
@@ -147,10 +172,15 @@ final class MailService: ObservableObject {
     /// Syncs a folder and returns the newly discovered unread messages.
     @discardableResult
     func sync(folder: String) async throws -> [EmailMessage] {
-        let (folderStatus, summaries): ((messages: Int, unseen: Int)?, [HeaderSummary]) = try await withImap { c in
-            let st = try? await c.status(folder)
-            try await c.select(folder, readOnly: true)
-            return (st, try await c.fetchLatestSummaries(limit: Self.syncLimit))
+        let handle = ImapCancelHandle()
+        let (folderStatus, summaries): ((messages: Int, unseen: Int)?, [HeaderSummary]) = try await withTaskCancellationHandler {
+            try await withImap(onOpen: { client in handle.attach(client) }) { c in
+                let st = try? await c.status(folder)
+                try await c.select(folder, readOnly: true)
+                return (st, try await c.fetchLatestSummaries(limit: Self.syncLimit))
+            }
+        } onCancel: {
+            handle.cancel()
         }
         var existing = Dictionary(uniqueKeysWithValues: (cache[folder] ?? []).map { ($0.uid, $0) })
         var fresh: [EmailMessage] = []
@@ -233,7 +263,11 @@ final class MailService: ObservableObject {
             return lastSuccess
         }
         activeInboxSyncTask = task
-        let result = await task.value
+        let result = await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
         activeInboxSyncTask = nil
         return result
     }
@@ -405,6 +439,7 @@ final class MailService: ObservableObject {
     }
 
     func handleAppDidBecomeActive() {
+        refreshBackgroundRefreshStatus()
         let shouldSyncOnResume = hasActivatedOnce
         hasActivatedOnce = true
         startIdle()
@@ -699,11 +734,79 @@ final class MailService: ObservableObject {
             UNNotificationRequest(identifier: "new-mail", content: content, trigger: nil))
     }
 
+    func setBackgroundRefreshRegistered(_ registered: Bool) {
+        backgroundRefreshRegistered = registered
+    }
+
+    func refreshBackgroundRefreshStatus() {
+        backgroundRefreshStatus = UIApplication.shared.backgroundRefreshStatus
+        reloadBackgroundRefreshDiagnostics()
+    }
+
+    private func reloadBackgroundRefreshDiagnostics() {
+        let defaults = UserDefaults.standard
+        if let timestamp = defaults.object(forKey: bgLastAttemptDateKey) as? Double {
+            backgroundRefreshLastAttempt = Date(timeIntervalSince1970: timestamp)
+        } else {
+            backgroundRefreshLastAttempt = nil
+        }
+        if let raw = defaults.string(forKey: bgLastAttemptOutcomeKey) {
+            backgroundRefreshLastOutcome = BackgroundRefreshOutcome(rawValue: raw)
+        } else {
+            backgroundRefreshLastOutcome = nil
+        }
+        backgroundRefreshLastSubmitError = defaults.string(forKey: bgLastSubmitErrorKey)
+    }
+
+    func recordBackgroundRefreshAttempt(outcome: BackgroundRefreshOutcome) {
+        Self.persistBackgroundRefreshAttempt(outcome: outcome)
+        reloadBackgroundRefreshDiagnostics()
+    }
+
+    /// Safe to call synchronously from BGTask.expirationHandler before setTaskCompleted.
+    nonisolated static func persistBackgroundRefreshAttempt(outcome: BackgroundRefreshOutcome) {
+        let defaults = UserDefaults.standard
+        defaults.set(Date().timeIntervalSince1970, forKey: bgLastAttemptDateKey)
+        defaults.set(outcome.rawValue, forKey: bgLastAttemptOutcomeKey)
+        switch outcome {
+        case .success:
+            bgLogger.info("Background refresh completed successfully")
+        case .failed:
+            bgLogger.error("Background refresh sync failed")
+        case .expired:
+            bgLogger.warning("Background refresh task expired before completion")
+        }
+    }
+
     func scheduleBackgroundRefresh() {
+        backgroundRefreshStatus = UIApplication.shared.backgroundRefreshStatus
         guard settings.isConfigured else { return }
+        guard backgroundRefreshRegistered else {
+            let message = "Task identifier is not registered with BGTaskScheduler."
+            bgLogger.error("\(message, privacy: .public)")
+            UserDefaults.standard.set(message, forKey: bgLastSubmitErrorKey)
+            backgroundRefreshLastSubmitError = message
+            return
+        }
+        guard backgroundRefreshStatus == .available else {
+            bgLogger.notice("Skipping BGAppRefreshTask submission; backgroundRefreshStatus=\(self.backgroundRefreshStatus.rawValue, privacy: .public)")
+            UserDefaults.standard.removeObject(forKey: bgLastSubmitErrorKey)
+            backgroundRefreshLastSubmitError = nil
+            return
+        }
         let request = BGAppRefreshTaskRequest(identifier: Self.refreshTaskId)
         request.earliestBeginDate = Date(timeIntervalSinceNow: 15 * 60)
-        try? BGTaskScheduler.shared.submit(request)
+        do {
+            try BGTaskScheduler.shared.submit(request)
+            UserDefaults.standard.removeObject(forKey: bgLastSubmitErrorKey)
+            backgroundRefreshLastSubmitError = nil
+            bgLogger.debug("Scheduled BGAppRefreshTask earliestBeginDate=\(String(describing: request.earliestBeginDate), privacy: .public)")
+        } catch {
+            let message = error.localizedDescription
+            UserDefaults.standard.set(message, forKey: bgLastSubmitErrorKey)
+            backgroundRefreshLastSubmitError = message
+            bgLogger.error("Failed to schedule BGAppRefreshTask: \(message, privacy: .public)")
+        }
     }
 
     // MARK: Contacts

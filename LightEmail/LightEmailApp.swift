@@ -1,15 +1,20 @@
 import SwiftUI
+import UIKit
 import BackgroundTasks
 import LocalAuthentication
+import os
 
-@main
-struct LightEmailApp: App {
-    @StateObject private var service = MailService.shared
-    @Environment(\.scenePhase) private var scenePhase
-    @State private var isLocked = true
+final class AppDelegate: NSObject, UIApplicationDelegate {
+    private static let logger = Logger(subsystem: "com.light.lightemail", category: "BackgroundRefresh")
 
-    init() {
-        BGTaskScheduler.shared.register(forTaskWithIdentifier: MailService.refreshTaskId, using: nil) { task in
+    func application(
+        _ application: UIApplication,
+        didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
+    ) -> Bool {
+        let registered = BGTaskScheduler.shared.register(
+            forTaskWithIdentifier: MailService.refreshTaskId,
+            using: nil
+        ) { task in
             guard let task = task as? BGAppRefreshTask else {
                 task.setTaskCompleted(success: false)
                 return
@@ -18,14 +23,33 @@ struct LightEmailApp: App {
             let work = Task { @MainActor in
                 MailService.shared.scheduleBackgroundRefresh()
                 let success = await MailService.shared.syncInbox()
-                completion.complete(success: success)
+                if completion.tryBegin() {
+                    MailService.shared.recordBackgroundRefreshAttempt(outcome: success ? .success : .failed)
+                    completion.finish(success: success)
+                }
             }
             task.expirationHandler = {
                 work.cancel()
-                completion.complete(success: false)
+                if completion.tryBegin() {
+                    MailService.persistBackgroundRefreshAttempt(outcome: .expired)
+                    completion.finish(success: false)
+                }
             }
         }
+        if !registered {
+            Self.logger.error("Failed to register BGAppRefreshTask identifier \(MailService.refreshTaskId, privacy: .public)")
+        }
+        MailService.shared.setBackgroundRefreshRegistered(registered)
+        return true
     }
+}
+
+@main
+struct LightEmailApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    @StateObject private var service = MailService.shared
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var isLocked = true
 
     var body: some Scene {
         WindowGroup {
@@ -59,20 +83,24 @@ struct LightEmailApp: App {
     }
 }
 
-/// Ensures BGTask.setTaskCompleted is called exactly once across async work and expiration.
+/// Ensures BGTask completion and outcome recording happen exactly once across async work and expiration.
 private final class TaskCompletionGuard: @unchecked Sendable {
     private let lock = NSLock()
-    private var completed = false
+    private var started = false
     private let task: BGTask
 
     init(task: BGTask) { self.task = task }
 
-    func complete(success: Bool) {
+    func tryBegin() -> Bool {
         lock.lock()
-        let shouldComplete = !completed
-        completed = true
-        lock.unlock()
-        if shouldComplete { task.setTaskCompleted(success: success) }
+        defer { lock.unlock() }
+        guard !started else { return false }
+        started = true
+        return true
+    }
+
+    func finish(success: Bool) {
+        task.setTaskCompleted(success: success)
     }
 }
 

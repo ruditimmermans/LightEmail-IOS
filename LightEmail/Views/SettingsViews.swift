@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 import LocalAuthentication
 
@@ -200,7 +201,30 @@ struct SettingsView: View {
                     Text(liveUpdateStatusText)
                         .foregroundStyle(.secondary)
                 }
-                Text("While the app is open, IMAP IDLE detects new mail immediately (or polls every 60 seconds if your server does not support IDLE). In the background, iOS does not allow always-on connections, so mail is checked via periodic background refresh scheduled by iOS.")
+                HStack {
+                    Text("Background refresh")
+                    Spacer()
+                    Text(backgroundRefreshStatusText)
+                        .foregroundStyle(backgroundRefreshStatusColor)
+                }
+                if let last = service.backgroundRefreshLastAttempt,
+                   let outcome = service.backgroundRefreshLastOutcome {
+                    Text("Last background check: \(last.formatted(date: .abbreviated, time: .shortened)) (\(outcomeText(outcome)))")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                if let submitError = service.backgroundRefreshLastSubmitError,
+                   service.backgroundRefreshStatus == .available || !service.backgroundRefreshRegistered {
+                    Text(submitError)
+                        .font(.footnote).foregroundStyle(.red)
+                }
+                if service.backgroundRefreshStatus == .denied {
+                    Button("Open iOS Settings") {
+                        if let url = URL(string: UIApplication.openSettingsURLString) {
+                            UIApplication.shared.open(url)
+                        }
+                    }
+                }
+                Text("While the app is open, IMAP IDLE detects new mail immediately (or polls every 60 seconds if your server does not support IDLE). In the background, iOS does not allow always-on connections, so mail is checked via periodic background refresh scheduled by iOS. Swiping the app closed in the App Switcher disables background refresh until you open it again.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
             Section("Backup & Restore") {
@@ -221,6 +245,7 @@ struct SettingsView: View {
         .themedBackground()
         .navigationTitle("Settings")
         .navigationBarTitleDisplayMode(.inline)
+        .onAppear { service.refreshBackgroundRefreshStatus() }
         .fileExporter(isPresented: $showExporter, document: exportDoc, contentType: .json,
                       defaultFilename: "LightEmail-backup") { result in
             message = (try? result.get()) != nil ? String(localized: "Backup successful") : String(localized: "Backup failed")
@@ -255,6 +280,40 @@ extension SettingsView {
         case .waitingForNetwork: return "Waiting for network"
         case .error: return "Reconnecting"
         case .stopped: return "Disconnected"
+        }
+    }
+
+    private var backgroundRefreshStatusText: LocalizedStringKey {
+        guard service.backgroundRefreshRegistered else { return "Not registered" }
+        switch service.backgroundRefreshStatus {
+        case .available:
+            return service.backgroundRefreshLastSubmitError == nil ? "Scheduled" : "Scheduling error"
+        case .denied:
+            return "Disabled in iOS Settings"
+        case .restricted:
+            return "Restricted by iOS"
+        @unknown default:
+            return "Unknown"
+        }
+    }
+
+    private var backgroundRefreshStatusColor: Color {
+        guard service.backgroundRefreshRegistered else { return .red }
+        switch service.backgroundRefreshStatus {
+        case .available:
+            return service.backgroundRefreshLastSubmitError == nil ? .secondary : .red
+        case .denied, .restricted:
+            return .orange
+        @unknown default:
+            return .secondary
+        }
+    }
+
+    private func outcomeText(_ outcome: BackgroundRefreshOutcome) -> String {
+        switch outcome {
+        case .success: return String(localized: "succeeded")
+        case .failed: return String(localized: "failed")
+        case .expired: return String(localized: "timed out")
         }
     }
 

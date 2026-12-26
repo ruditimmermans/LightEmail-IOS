@@ -1,14 +1,25 @@
 import Foundation
 import UIKit
+import Network
 import Contacts
 import UserNotifications
 import BackgroundTasks
+
+enum IdleStatus: Equatable {
+    case stopped
+    case connecting
+    case idle
+    case polling
+    case error(String)
+}
 
 @MainActor
 final class MailService: ObservableObject {
     static let shared = MailService()
     static let refreshTaskId = "com.light.lightemail.refresh"
     private static let syncLimit = 50
+    private static let fallbackPollSeconds: UInt64 = 60
+    private static let idleRefreshSeconds: TimeInterval = 12 * 60
 
     let settings = AppSettings()
 
@@ -18,10 +29,18 @@ final class MailService: ObservableObject {
     @Published var isLoading = false
     @Published var errorMessage: String?
     @Published var contacts: [Contact] = []
+    @Published private(set) var idleStatus: IdleStatus = .stopped
 
     private var cache: [String: [EmailMessage]] = [:]
     private var folderAttributes: [String: [String]] = [:]
     private var idleTask: Task<Void, Never>?
+    private var idleGeneration: UInt64 = 0
+    private var activeIdleHandle: ImapCancelHandle?
+    private var pathMonitor: NWPathMonitor?
+    private var lastPathSignature: String?
+    private var activeInboxSyncTask: Task<Int?, Never>?
+    private var hasActivatedOnce = false
+    private var serverSupportsIdle: Bool?
 
     private init() {
         cache = LocalStore.load([String: [EmailMessage]].self, name: "emails.json") ?? [:]
@@ -38,9 +57,10 @@ final class MailService: ObservableObject {
         return (settings.account, settings.password)
     }
 
-    private func withImap<T>(_ body: (ImapClient) async throws -> T) async throws -> T {
+    private func withImap<T>(onOpen: ((ImapClient) -> Void)? = nil,
+                             _ body: (ImapClient) async throws -> T) async throws -> T {
         let (acc, pw) = try connectionInfo()
-        return try await ImapClient.withSession(account: acc, password: pw, body)
+        return try await ImapClient.withSession(account: acc, password: pw, onOpen: onOpen, body)
     }
 
     private func persistCache() { LocalStore.save(cache, name: "emails.json") }
@@ -57,9 +77,25 @@ final class MailService: ObservableObject {
 
     func resetAll() {
         stopIdle()
+        serverSupportsIdle = nil
+        let relayURL = settings.pushRelayURL
+        let relayToken = settings.pushRelayAuthToken
+        let accountEmail = settings.account.email
+        if !relayURL.isEmpty {
+            Task {
+                await PushNotificationManager.shared.unregister(
+                    relayURL: relayURL,
+                    authToken: relayToken,
+                    accountEmail: accountEmail
+                )
+            }
+        }
         cache = [:]; folders = []; emails = []; folderAttributes = [:]
         ["emails.json", "folders.json", "folderAttributes.json"].forEach(LocalStore.remove)
         settings.password = ""
+        settings.pushRelayAuthToken = ""
+        settings.enablePushNotifications = false
+        settings.pushRelayURL = ""
         settings.account = Account()
         UserDefaults.standard.removeObject(forKey: "lastNotifiedUid")
         currentFolder = "INBOX"
@@ -72,6 +108,7 @@ final class MailService: ObservableObject {
         guard !listed.isEmpty else { throw MailError(String(localized: "No folders found")) }
         settings.account = account
         settings.password = password
+        serverSupportsIdle = nil
         await refreshFolders()
         await refreshEmails()
         restartIdle()
@@ -180,17 +217,36 @@ final class MailService: ObservableObject {
         }
     }
 
-    /// Used by background refresh and IDLE: always syncs the inbox.
+    /// Used by background refresh, APNs pushes, and IDLE: always syncs the inbox.
+    /// Returns true if the sync succeeded.
     @discardableResult
     func syncInbox() async -> Bool {
-        guard settings.isConfigured else { return false }
-        let inbox = ImapFolders.inbox(in: folders)
-        do {
-            await notify(about: try await sync(folder: inbox))
-            return true
-        } catch {
-            return false
+        return await syncInboxNewUnreadCount() != nil
+    }
+
+    /// Coalesces concurrent inbox syncs and returns the number of newly discovered unread messages,
+    /// or nil if the sync failed.
+    @discardableResult
+    func syncInboxNewUnreadCount() async -> Int? {
+        guard settings.isConfigured else { return nil }
+        if let existing = activeInboxSyncTask {
+            return await existing.value
         }
+        let task = Task<Int?, Never> { @MainActor [weak self] in
+            guard let self else { return nil }
+            let inbox = ImapFolders.inbox(in: self.folders)
+            do {
+                let fresh = try await self.sync(folder: inbox)
+                await self.notify(about: fresh)
+                return fresh.count
+            } catch {
+                return nil
+            }
+        }
+        activeInboxSyncTask = task
+        let result = await task.value
+        activeInboxSyncTask = nil
+        return result
     }
 
     // MARK: Message actions
@@ -353,36 +409,166 @@ final class MailService: ObservableObject {
 
     // MARK: Push replacement (IDLE while the app is active)
 
+    private enum IdleStep {
+        case unsupported
+        case needsSync(exists: Int)
+        case idle(IdleOutcome, exists: Int)
+    }
+
+    func handleAppDidBecomeActive() {
+        let shouldSyncOnResume = hasActivatedOnce
+        hasActivatedOnce = true
+        startIdle()
+        if shouldSyncOnResume && settings.isConfigured {
+            Task { [weak self] in
+                guard let self else { return }
+                await self.syncInbox()
+                if self.currentFolder.uppercased() != "INBOX" {
+                    await self.refreshEmails(showLoading: false)
+                }
+            }
+        }
+    }
+
+    func handleAppDidEnterBackground() {
+        stopIdle()
+        scheduleBackgroundRefresh()
+    }
+
     func startIdle() {
         guard idleTask == nil, settings.isConfigured else { return }
+        startPathMonitor()
+        idleGeneration &+= 1
+        let generation = idleGeneration
         idleTask = Task { [weak self] in
+            var backoffSeconds: TimeInterval = 5
+            var lastSyncedExists: Int?
             while !Task.isCancelled {
-                guard let self else { return }
+                guard let self, self.idleGeneration == generation else { return }
+                if self.serverSupportsIdle == false {
+                    self.idleStatus = .polling
+                    try? await Task.sleep(nanoseconds: Self.fallbackPollSeconds * 1_000_000_000)
+                    guard !Task.isCancelled, self.idleGeneration == generation else { return }
+                    await self.syncInbox()
+                    continue
+                }
                 let inbox = ImapFolders.inbox(in: self.folders)
+                let knownCount = self.folders.first(where: { $0.name == inbox })?.messageCount
+                let handle = ImapCancelHandle()
+                self.activeIdleHandle = handle
+                self.idleStatus = .connecting
                 do {
-                    let changed: Bool = try await self.withImap { c in
-                        try await c.select(inbox, readOnly: true)
-                        return try await withTaskCancellationHandler {
-                            try await c.idle()
-                        } onCancel: { c.closeNow() }
+                    let step: IdleStep = try await withTaskCancellationHandler {
+                        try await self.withImap(onOpen: { client in
+                            handle.attach(client)
+                        }) { c in
+                            if self.serverSupportsIdle == nil {
+                                let supported = try await c.supportsIdle()
+                                if !supported { return .unsupported }
+                            }
+                            try await c.select(inbox, readOnly: true)
+                            let currentExists = c.selectedExists
+                            if let lastSyncedExists {
+                                if currentExists != lastSyncedExists {
+                                    return .needsSync(exists: currentExists)
+                                }
+                            } else if let knownCount, currentExists != knownCount {
+                                return .needsSync(exists: currentExists)
+                            }
+                            if self.idleGeneration == generation {
+                                self.idleStatus = .idle
+                            }
+                            let outcome = try await c.idle(maxSeconds: Self.idleRefreshSeconds)
+                            return .idle(outcome, exists: c.selectedExists)
+                        }
+                    } onCancel: {
+                        handle.cancel()
                     }
-                    if changed {
+                    guard !Task.isCancelled, self.idleGeneration == generation else { return }
+                    self.activeIdleHandle = nil
+                    switch step {
+                    case .unsupported:
+                        self.serverSupportsIdle = false
+                        self.idleStatus = .polling
+                    case .needsSync(let exists):
+                        backoffSeconds = 5
+                        self.serverSupportsIdle = true
                         await self.syncInbox()
+                        lastSyncedExists = exists
+                    case .idle(.changed, let exists):
+                        backoffSeconds = 5
+                        self.serverSupportsIdle = true
+                        await self.syncInbox()
+                        lastSyncedExists = exists
+                    case .idle(.timeout, let exists):
+                        backoffSeconds = 5
+                        self.serverSupportsIdle = true
+                        lastSyncedExists = exists
+                    case .idle(.bye, _):
+                        backoffSeconds = 5
+                        try? await Task.sleep(nanoseconds: 2_000_000_000)
                     }
+                } catch is IdleNotSupportedError {
+                    guard !Task.isCancelled, self.idleGeneration == generation else { return }
+                    self.activeIdleHandle = nil
+                    self.serverSupportsIdle = false
+                    self.idleStatus = .polling
                 } catch {
-                    if Task.isCancelled { return }
-                    try? await Task.sleep(nanoseconds: 30_000_000_000)
+                    self.activeIdleHandle = nil
+                    if Task.isCancelled || self.idleGeneration != generation { return }
+                    self.idleStatus = .error(error.localizedDescription)
+                    let delay = backoffSeconds
+                    backoffSeconds = min(60, backoffSeconds * 2)
+                    try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
                 }
             }
         }
     }
 
     func stopIdle() {
+        idleGeneration &+= 1
+        activeIdleHandle?.cancel()
+        activeIdleHandle = nil
         idleTask?.cancel()
         idleTask = nil
+        stopPathMonitor()
+        idleStatus = .stopped
     }
 
-    func restartIdle() { stopIdle(); startIdle() }
+    func restartIdle() {
+        stopIdle()
+        startIdle()
+    }
+
+    private func startPathMonitor() {
+        guard pathMonitor == nil else { return }
+        let monitor = NWPathMonitor()
+        lastPathSignature = nil
+        monitor.pathUpdateHandler = { [weak self] path in
+            let satisfied = path.status == .satisfied
+            let interfaces = path.availableInterfaces.map(\.name).sorted().joined(separator: ",")
+            let signature = "\(satisfied)|\(path.isExpensive)|\(interfaces)"
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                guard let previous = self.lastPathSignature else {
+                    self.lastPathSignature = signature
+                    return
+                }
+                guard previous != signature else { return }
+                self.lastPathSignature = signature
+                guard satisfied, UIApplication.shared.applicationState == .active, self.settings.isConfigured else { return }
+                self.restartIdle()
+            }
+        }
+        pathMonitor = monitor
+        monitor.start(queue: DispatchQueue(label: "com.light.lightemail.pathmonitor"))
+    }
+
+    private func stopPathMonitor() {
+        pathMonitor?.cancel()
+        pathMonitor = nil
+        lastPathSignature = nil
+    }
 
     // MARK: Notifications & background refresh
 
@@ -510,5 +696,29 @@ final class MailService: ObservableObject {
         contacts = backup.contacts
         saveContacts()
         return true
+    }
+}
+
+/// Thread-safe bridge so task cancellation can close the IMAP socket even while
+/// connecting, negotiating TLS, logging in, or selecting a mailbox.
+private final class ImapCancelHandle: @unchecked Sendable {
+    private let lock = NSLock()
+    private weak var client: ImapClient?
+    private var cancelled = false
+
+    func attach(_ client: ImapClient) {
+        lock.lock()
+        self.client = client
+        let shouldClose = cancelled
+        lock.unlock()
+        if shouldClose { client.closeNow() }
+    }
+
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        let current = client
+        lock.unlock()
+        current?.closeNow()
     }
 }

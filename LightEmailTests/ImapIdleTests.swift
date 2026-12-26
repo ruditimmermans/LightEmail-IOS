@@ -1,0 +1,45 @@
+import XCTest
+
+final class ImapIdleTests: XCTestCase {
+    func testParseCapabilitiesFromUntaggedLine() {
+        let caps = ImapClient.parseCapabilities(from: "* CAPABILITY IMAP4rev1 IDLE LITERAL+ MOVE  \r\n")
+        XCTAssertTrue(caps.contains("IMAP4REV1"))
+        XCTAssertTrue(caps.contains("IDLE"))
+        XCTAssertTrue(caps.contains("MOVE"))
+    }
+
+    func testParseCapabilitiesFromGreetingAndLoginCode() {
+        let greeting = "* OK [CAPABILITY IMAP4rev1 STARTTLS LOGINDISABLED] Dovecot ready."
+        XCTAssertEqual(ImapClient.parseCapabilities(from: greeting), ["IMAP4REV1", "STARTTLS", "LOGINDISABLED"])
+        XCTAssertTrue(ImapClient.parseCapabilities(from: greeting, allowBracketCode: false).isEmpty)
+
+        let loginOk = "OK [CAPABILITY IMAP4rev1 IDLE CONDSTORE] Logged in"
+        XCTAssertTrue(ImapClient.parseCapabilities(from: loginOk).contains("IDLE"))
+    }
+
+    func testIdleChangeLineDetection() {
+        XCTAssertTrue(ImapClient.isIdleChangeLine("* 42 EXISTS"))
+        XCTAssertTrue(ImapClient.isIdleChangeLine("* 42 exists   "))
+        XCTAssertTrue(ImapClient.isIdleChangeLine("* 3 EXPUNGE"))
+        XCTAssertTrue(ImapClient.isIdleChangeLine("* 1 RECENT"))
+        XCTAssertTrue(ImapClient.isIdleChangeLine("* 5 FETCH (FLAGS (\\Seen))"))
+
+        XCTAssertFalse(ImapClient.isIdleChangeLine("* OK Still here"))
+        XCTAssertFalse(ImapClient.isIdleChangeLine("* BYE Server shutting down"))
+        XCTAssertFalse(ImapClient.isIdleChangeLine("A1 OK Idle terminated"))
+        XCTAssertFalse(ImapClient.isIdleChangeLine("+ idling"))
+    }
+
+    func testByeLineDetection() {
+        XCTAssertTrue(ImapClient.isByeLine("* BYE Logging out"))
+        XCTAssertTrue(ImapClient.isByeLine("* bye"))
+        XCTAssertFalse(ImapClient.isByeLine("* OK Bye is just text"))
+    }
+
+    func testMailConnectionTimeoutDetection() {
+        XCTAssertTrue(MailConnection.isTimeout(URLError(.timedOut)))
+        XCTAssertTrue(MailConnection.isTimeout(NSError(domain: NSPOSIXErrorDomain, code: Int(POSIXError.ETIMEDOUT.rawValue))))
+        XCTAssertFalse(MailConnection.isTimeout(URLError(.networkConnectionLost)))
+        XCTAssertFalse(MailConnection.isTimeout(MailError("Connection closed by server")))
+    }
+}

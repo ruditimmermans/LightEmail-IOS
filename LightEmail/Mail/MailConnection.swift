@@ -6,6 +6,8 @@ final class MailConnection {
     private let task: URLSessionStreamTask
     private var buffer = Data()
     private let ioTimeout: TimeInterval = 20
+    private let closeLock = NSLock()
+    private var isClosed = false
 
     init(host: String, port: Int, implicitTLS: Bool) {
         task = session.streamTask(withHostName: host, port: port)
@@ -20,8 +22,27 @@ final class MailConnection {
     }
 
     func close() {
+        closeLock.lock()
+        let shouldClose = !isClosed
+        isClosed = true
+        closeLock.unlock()
+        guard shouldClose else { return }
         task.cancel()
         session.invalidateAndCancel()
+    }
+
+    static func isTimeout(_ error: Error) -> Bool {
+        if let urlError = error as? URLError, urlError.code == .timedOut {
+            return true
+        }
+        let nsError = error as NSError
+        if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorTimedOut {
+            return true
+        }
+        if nsError.domain == NSPOSIXErrorDomain && nsError.code == Int(POSIXError.ETIMEDOUT.rawValue) {
+            return true
+        }
+        return false
     }
 
     func write(_ string: String) async throws {

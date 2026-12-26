@@ -4,6 +4,7 @@ import LocalAuthentication
 
 @main
 struct LightEmailApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var service = MailService.shared
     @Environment(\.scenePhase) private var scenePhase
     @State private var isLocked = true
@@ -45,17 +46,46 @@ struct LightEmailApp: App {
                 switch phase {
                 case .background:
                     isLocked = true
-                    service.stopIdle()
-                    service.scheduleBackgroundRefresh()
+                    service.handleAppDidEnterBackground()
                 case .active:
                     service.requestNotificationPermission()
                     service.updateAppBadge()
                     service.scheduleBackgroundRefresh()
-                    service.startIdle()
+                    PushNotificationManager.shared.registerForRemoteNotificationsIfEnabled(settings: service.settings)
+                    service.handleAppDidBecomeActive()
                 default:
                     break
                 }
             }
+        }
+    }
+}
+
+/// Receives APNs device token registration and silent background push wakes.
+final class AppDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication,
+                     didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+        Task { @MainActor in
+            PushNotificationManager.shared.didRegisterForRemoteNotifications(
+                deviceToken: deviceToken,
+                settings: MailService.shared.settings
+            )
+        }
+    }
+
+    func application(_ application: UIApplication,
+                     didFailToRegisterForRemoteNotificationsWithError error: Error) {
+        Task { @MainActor in
+            PushNotificationManager.shared.didFailToRegisterForRemoteNotifications(error: error)
+        }
+    }
+
+    func application(_ application: UIApplication,
+                     didReceiveRemoteNotification userInfo: [AnyHashable: Any],
+                     fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void) {
+        Task { @MainActor in
+            let result = await PushNotificationManager.shared.handleRemoteNotification(userInfo: userInfo)
+            completionHandler(result)
         }
     }
 }

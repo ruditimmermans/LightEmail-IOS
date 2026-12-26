@@ -14,25 +14,43 @@ struct HeaderSummary {
     var headers: [String: String]
 }
 
+enum IdleOutcome: Equatable {
+    case changed
+    case timeout
+    case bye
+}
+
+struct IdleNotSupportedError: LocalizedError {
+    var errorDescription: String? { "IDLE not supported" }
+}
+
 final class ImapClient {
     private let conn: MailConnection
     private var tagCounter = 0
     private(set) var selectedExists = 0
+    private(set) var capabilities: Set<String> = []
 
     private init(conn: MailConnection) { self.conn = conn }
 
     /// Opens a session, runs `body`, and always closes the connection.
+    /// `onOpen` is called right after the connection is created so callers can cancel during
+    /// TLS handshake, LOGIN, or SELECT (not only while inside IDLE).
     static func withSession<T>(account: Account, password: String,
+                               onOpen: ((ImapClient) -> Void)? = nil,
                                _ body: (ImapClient) async throws -> T) async throws -> T {
         let implicit = account.imapSecurity == .sslTls
         let conn = MailConnection(host: account.imapHost, port: account.imapPort, implicitTLS: implicit)
         let client = ImapClient(conn: conn)
         defer { conn.close() }
-        _ = try await conn.readLine() // greeting
+        onOpen?(client)
+        try Task.checkCancellation()
+        let greeting = try await conn.readLine() // greeting
+        client.ingestCapabilities(from: String(decoding: greeting, as: UTF8.self), allowBracketCode: true)
         if !implicit {
             try await client.run("STARTTLS")
             conn.startTLS()
         }
+        client.resetCapabilities() // discard pre-auth capabilities; re-learn from LOGIN OK or CAPABILITY
         try await client.run("LOGIN \(quote(account.email)) \(quote(password))")
         let result = try await body(client)
         _ = try? await client.run("LOGOUT")
@@ -57,19 +75,77 @@ final class ImapClient {
             let response = try await readLogicalLine()
             let text = response.text
             if text.hasPrefix(tag + " ") {
-                let status = text.dropFirst(tag.count + 1)
+                let status = String(text.dropFirst(tag.count + 1))
+                ingestCapabilities(from: status, allowBracketCode: true)
                 if status.uppercased().hasPrefix("OK") { return untagged }
-                throw MailError(String(status))
+                throw MailError(status)
             }
             if text.hasPrefix("* ") {
                 if let exists = Self.existsCount(text) { selectedExists = exists }
+                ingestCapabilities(from: text, allowBracketCode: false)
                 untagged.append(response)
             }
         }
     }
 
+    func resetCapabilities() {
+        capabilities.removeAll()
+    }
+
+    private func ingestCapabilities(from line: String, allowBracketCode: Bool) {
+        let parsed = Self.parseCapabilities(from: line, allowBracketCode: allowBracketCode)
+        if !parsed.isEmpty { capabilities.formUnion(parsed) }
+    }
+
+    /// Queries server capabilities if not already learned from the greeting or LOGIN response.
+    func supportsIdle() async throws -> Bool {
+        if capabilities.isEmpty {
+            _ = try await run("CAPABILITY")
+        }
+        return capabilities.contains("IDLE")
+    }
+
+    static func parseCapabilities(from line: String, allowBracketCode: Bool = true) -> Set<String> {
+        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        let upper = trimmed.uppercased()
+        if upper.hasPrefix("* CAPABILITY ") {
+            let rest = upper.dropFirst("* CAPABILITY ".count)
+            return Set(rest.split(whereSeparator: \.isWhitespace).map(String.init))
+        }
+        if allowBracketCode,
+           let open = upper.range(of: "[CAPABILITY "),
+           let close = upper[open.upperBound...].firstIndex(of: "]") {
+            let rest = upper[open.upperBound..<close]
+            return Set(rest.split(whereSeparator: \.isWhitespace).map(String.init))
+        }
+        return []
+    }
+
+    static func parseCapabilities(from responses: [ImapResponse]) -> Set<String> {
+        var result: Set<String> = []
+        for r in responses {
+            result.formUnion(parseCapabilities(from: r.text, allowBracketCode: true))
+        }
+        return result
+    }
+
+    static func isIdleChangeLine(_ line: String) -> Bool {
+        let parts = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            .uppercased()
+            .split(whereSeparator: \.isWhitespace)
+        guard parts.count >= 3, parts[0] == "*" else { return false }
+        let kind = parts[2]
+        return kind == "EXISTS" || kind == "EXPUNGE" || kind == "RECENT" || kind == "FETCH"
+    }
+
+    static func isByeLine(_ line: String) -> Bool {
+        let upper = line.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        return upper == "* BYE" || upper.hasPrefix("* BYE ")
+    }
+
     private static func existsCount(_ text: String) -> Int? {
-        let parts = text.split(separator: " ")
+        let parts = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            .split(whereSeparator: \.isWhitespace)
         if parts.count >= 3, parts[0] == "*", parts[2].uppercased() == "EXISTS" { return Int(parts[1]) }
         return nil
     }
@@ -241,34 +317,49 @@ final class ImapClient {
         }
     }
 
-    /// Waits in IDLE until the server reports a change. Returns true when something changed,
-    /// false on timeout. Cancelling the surrounding task closes the connection.
-    func idle(maxSeconds: TimeInterval = 25 * 60) async throws -> Bool {
+    /// Waits in IDLE until the server reports a change, times out (so the caller can refresh IDLE
+    /// before NATs drop the socket), or disconnects with BYE.
+    /// Cancelling the surrounding task closes the connection.
+    func idle(maxSeconds: TimeInterval = 12 * 60) async throws -> IdleOutcome {
         tagCounter += 1
         let tag = "A\(tagCounter)"
         try await conn.write("\(tag) IDLE\r\n")
-        let cont = try await readLogicalLine().text
-        guard cont.hasPrefix("+") else { throw MailError("IDLE not supported") }
-        var changed = false
+        while true {
+            let cont = try await readLogicalLine().text
+            let trimmed = cont.trimmingCharacters(in: .whitespacesAndNewlines)
+            if Self.isByeLine(trimmed) { return .bye }
+            if trimmed.hasPrefix("+") { break }
+            if trimmed.hasPrefix(tag + " ") || !trimmed.hasPrefix("* ") { throw IdleNotSupportedError() }
+            if let exists = Self.existsCount(trimmed) { selectedExists = exists }
+        }
+        var outcome: IdleOutcome = .timeout
         let deadline = Date().addingTimeInterval(maxSeconds)
         do {
             while Date() < deadline {
-                let line = try await readLogicalLine(timeout: max(1, deadline.timeIntervalSinceNow)).text.uppercased()
-                if line.hasSuffix("EXISTS") || line.hasSuffix("EXPUNGE") || line.contains(" FETCH ") {
-                    changed = true
+                try Task.checkCancellation()
+                let remaining = max(1, deadline.timeIntervalSinceNow)
+                let line = try await readLogicalLine(timeout: remaining).text
+                if Self.isByeLine(line) { return .bye }
+                if let exists = Self.existsCount(line) { selectedExists = exists }
+                if Self.isIdleChangeLine(line) {
+                    outcome = .changed
                     break
                 }
             }
         } catch {
-            if Task.isCancelled { throw error }
-            // timeout: fall through and end IDLE
+            if Task.isCancelled || !MailConnection.isTimeout(error) {
+                throw error
+            }
+            // Read timeout: fall through and end IDLE cleanly with DONE.
+            outcome = .timeout
         }
         try await conn.write("DONE\r\n")
         while true {
             let line = try await readLogicalLine().text
+            if Self.isByeLine(line) { return .bye }
             if line.hasPrefix(tag + " ") { break }
         }
-        return changed
+        return outcome
     }
 }
 

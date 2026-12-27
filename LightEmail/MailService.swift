@@ -882,7 +882,7 @@ final class MailService: ObservableObject {
                 bgLogger.debug("Successfully scheduled \(req.identifier, privacy: .public)")
             } catch let error as NSError {
                 // If error code is 1 (cannotSchedule), it means this task identifier is already queued in iOS
-                if error.domain == BGTaskSchedulerErrorDomain && error.code == 1 {
+                if error.domain == BGTaskScheduler.errorDomain && error.code == 1 {
                     bgLogger.debug("Task \(req.identifier, privacy: .public) is already queued in BGTaskScheduler")
                 } else {
                     hasFatalError = true

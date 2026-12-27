@@ -109,12 +109,45 @@ enum Keychain {
             kSecAttrService as String: service,
             kSecAttrAccount as String: key,
         ]
-        SecItemDelete(base as CFDictionary)
-        guard !value.isEmpty else { return }
-        var item = base
-        item[kSecValueData as String] = Data(value.utf8)
-        item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        SecItemAdd(item as CFDictionary, nil)
+        guard !value.isEmpty else {
+            SecItemDelete(base as CFDictionary)
+            return
+        }
+        let attrs: [String: Any] = [
+            kSecValueData as String: Data(value.utf8),
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+        ]
+        let status = SecItemUpdate(base as CFDictionary, attrs as CFDictionary)
+        if status == errSecItemNotFound {
+            var item = base
+            for (k, v) in attrs { item[k] = v }
+            SecItemAdd(item as CFDictionary, nil)
+        }
+    }
+
+    /// Updates an existing Keychain entry to AfterFirstUnlock without deleting it.
+    static func ensureAccessibleAfterFirstUnlock(_ key: String) {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: key,
+            kSecReturnAttributes as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var result: AnyObject?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+              let attrs = result as? [String: Any] else { return }
+        let current = attrs[kSecAttrAccessible as String] as? String
+        if current == (kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String) { return }
+        let match: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: key,
+        ]
+        let update: [String: Any] = [
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+        ]
+        SecItemUpdate(match as CFDictionary, update as CFDictionary)
     }
 
     static func get(_ key: String) -> String {

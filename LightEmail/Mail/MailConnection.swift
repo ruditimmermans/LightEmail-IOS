@@ -5,11 +5,12 @@ final class MailConnection {
     private let session = URLSession(configuration: .ephemeral)
     private let task: URLSessionStreamTask
     private var buffer = Data()
-    private let ioTimeout: TimeInterval = 20
+    private let ioTimeout: TimeInterval
     private let closeLock = NSLock()
     private var isClosed = false
 
-    init(host: String, port: Int, implicitTLS: Bool) {
+    init(host: String, port: Int, implicitTLS: Bool, ioTimeout: TimeInterval = 20) {
+        self.ioTimeout = ioTimeout
         task = session.streamTask(withHostName: host, port: port)
         if implicitTLS { task.startSecureConnection() }
         task.resume()

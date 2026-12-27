@@ -43,6 +43,13 @@ final class ImapIdleTests: XCTestCase {
         XCTAssertNil(ImapClient.uidNext(in: "* 5 EXISTS"))
     }
 
+    func testUidValidityParsing() {
+        XCTAssertEqual(ImapClient.uidValidity(in: "* OK [UIDVALIDITY 99] UIDs valid"), 99)
+        XCTAssertEqual(ImapClient.uidValidity(in: "* ok [uidvalidity 1700001234]"), 1700001234)
+        XCTAssertNil(ImapClient.uidValidity(in: "* OK [UIDNEXT 1234]"))
+        XCTAssertNil(ImapClient.uidValidity(in: "* 5 EXISTS"))
+    }
+
     func testMailboxStateEquality() {
         XCTAssertEqual(MailboxState(exists: 10, uidNext: 42), MailboxState(exists: 10, uidNext: 42))
         XCTAssertNotEqual(MailboxState(exists: 10, uidNext: 42), MailboxState(exists: 10, uidNext: 43))

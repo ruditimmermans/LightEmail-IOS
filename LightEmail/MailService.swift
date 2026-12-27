@@ -17,6 +17,11 @@ enum BackgroundRefreshOutcome: String, Equatable {
     case expired
 }
 
+struct InboxSyncResult: Equatable {
+    let succeeded: Bool
+    let hasNewMessages: Bool
+}
+
 enum IdleStatus: Equatable {
     case stopped
     case connecting
@@ -61,11 +66,13 @@ final class MailService: ObservableObject {
     private var pathDebounceTask: Task<Void, Never>?
     private var lastPathSignature: String?
     private var networkSatisfied = true
-    private var activeInboxSyncTask: Task<Bool, Never>?
+    private var activeInboxSyncTask: Task<InboxSyncResult, Never>?
+    private var activeInboxSyncGeneration: UInt64 = 0
     private var inboxSyncPending = false
     private var hasActivatedOnce = false
     private var serverSupportsIdle: Bool?
-    private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
+    private let backgroundTaskGuard = BackgroundTaskGuard()
+    private var backgroundSyncTask: Task<Void, Never>?
 
     private init() {
         cache = LocalStore.load([String: [EmailMessage]].self, name: "emails.json") ?? [:]
@@ -109,10 +116,14 @@ final class MailService: ObservableObject {
         settings.password = ""
         settings.account = Account()
         UserDefaults.standard.removeObject(forKey: "lastNotifiedUid")
+        UserDefaults.standard.removeObject(forKey: "lastNotifiedUidValidity")
         UserDefaults.standard.removeObject(forKey: bgLastAttemptDateKey)
         UserDefaults.standard.removeObject(forKey: bgLastAttemptOutcomeKey)
         UserDefaults.standard.removeObject(forKey: bgLastSubmitErrorKey)
         BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.refreshTaskId)
+        BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.refreshTaskId2)
+        BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.processingTaskId)
+        resetActiveSyncTask()
         backgroundRefreshLastAttempt = nil
         backgroundRefreshLastOutcome = nil
         backgroundRefreshLastSubmitError = nil
@@ -172,15 +183,33 @@ final class MailService: ObservableObject {
 
     // MARK: Sync
 
+    private struct SyncFolderResult {
+        let fresh: [EmailMessage]
+        let uidValidity: Int?
+    }
+
     /// Syncs a folder and returns the newly discovered unread messages.
     @discardableResult
     func sync(folder: String) async throws -> [EmailMessage] {
+        try await syncWithMetadata(folder: folder, isBackground: false).fresh
+    }
+
+    private func syncWithMetadata(folder: String, isBackground: Bool) async throws -> SyncFolderResult {
         let handle = ImapCancelHandle()
-        let (folderStatus, summaries): ((messages: Int, unseen: Int)?, [HeaderSummary]) = try await withTaskCancellationHandler {
-            try await withImap(onOpen: { client in handle.attach(client) }) { c in
+        let ioTimeout: TimeInterval = isBackground ? 12 : 20
+        let commandTimeout: TimeInterval = isBackground ? 12 : 30
+        let (acc, pw) = try connectionInfo()
+        let (folderStatus, uidValidity, summaries): ((messages: Int, unseen: Int)?, Int?, [HeaderSummary]) = try await withTaskCancellationHandler {
+            try await ImapClient.withSession(
+                account: acc,
+                password: pw,
+                ioTimeout: ioTimeout,
+                commandTimeout: commandTimeout,
+                onOpen: { client in handle.attach(client) }
+            ) { c in
                 let st = try? await c.status(folder)
                 try await c.select(folder, readOnly: true)
-                return (st, try await c.fetchLatestSummaries(limit: Self.syncLimit))
+                return (st, c.selectedUidValidity, try await c.fetchLatestSummaries(limit: Self.syncLimit))
             }
         } onCancel: {
             handle.cancel()
@@ -225,7 +254,7 @@ final class MailService: ObservableObject {
         if folder == ImapFolders.inbox(in: folders) || folder.uppercased() == "INBOX" {
             updateAppBadge()
         }
-        return fresh
+        return SyncFolderResult(fresh: fresh, uidValidity: uidValidity)
     }
 
     func refreshEmails(showLoading: Bool = true) async {
@@ -233,8 +262,10 @@ final class MailService: ObservableObject {
         if showLoading { isLoading = true }
         defer { isLoading = false }
         do {
-            let fresh = try await sync(folder: currentFolder)
-            if currentFolder.uppercased() == "INBOX" { await notify(about: fresh) }
+            let result = try await syncWithMetadata(folder: currentFolder, isBackground: false)
+            if currentFolder.uppercased() == "INBOX" {
+                await notify(about: result.fresh, uidValidity: result.uidValidity)
+            }
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -243,27 +274,37 @@ final class MailService: ObservableObject {
     /// Used by background refresh and IDLE: always syncs the inbox.
     /// Coalesces concurrent requests, and re-runs once if another change arrives mid-sync.
     @discardableResult
-    func syncInbox() async -> Bool {
-        guard settings.isConfigured else { return false }
+    func syncInbox(isBackground: Bool = false) async -> Bool {
+        await syncInboxWithResult(isBackground: isBackground).succeeded
+    }
+
+    func syncInboxWithResult(isBackground: Bool = false) async -> InboxSyncResult {
+        guard settings.isConfigured else { return InboxSyncResult(succeeded: false, hasNewMessages: false) }
         if let existing = activeInboxSyncTask {
             inboxSyncPending = true
             return await existing.value
         }
-        let task = Task<Bool, Never> { @MainActor [weak self] in
-            guard let self else { return false }
-            var lastSuccess = false
+        activeInboxSyncGeneration &+= 1
+        let generation = activeInboxSyncGeneration
+        let task = Task<InboxSyncResult, Never> { @MainActor [weak self] in
+            guard let self else { return InboxSyncResult(succeeded: false, hasNewMessages: false) }
+            var lastResult = InboxSyncResult(succeeded: false, hasNewMessages: false)
+            var sawNewMessages = false
             repeat {
                 self.inboxSyncPending = false
                 let inbox = ImapFolders.inbox(in: self.folders)
                 do {
-                    let fresh = try await self.sync(folder: inbox)
-                    await self.notify(about: fresh)
-                    lastSuccess = true
+                    let syncResult = try await self.syncWithMetadata(folder: inbox, isBackground: isBackground)
+                    if !syncResult.fresh.isEmpty {
+                        sawNewMessages = true
+                    }
+                    await self.notify(about: syncResult.fresh, uidValidity: syncResult.uidValidity)
+                    lastResult = InboxSyncResult(succeeded: true, hasNewMessages: sawNewMessages)
                 } catch {
-                    lastSuccess = false
+                    lastResult = InboxSyncResult(succeeded: false, hasNewMessages: sawNewMessages)
                 }
             } while self.inboxSyncPending && !Task.isCancelled
-            return lastSuccess
+            return lastResult
         }
         activeInboxSyncTask = task
         let result = await withTaskCancellationHandler {
@@ -271,7 +312,9 @@ final class MailService: ObservableObject {
         } onCancel: {
             task.cancel()
         }
-        activeInboxSyncTask = nil
+        if activeInboxSyncGeneration == generation {
+            activeInboxSyncTask = nil
+        }
         return result
     }
 
@@ -459,6 +502,7 @@ final class MailService: ObservableObject {
     }
 
     func resetActiveSyncTask() {
+        activeInboxSyncGeneration &+= 1
         activeInboxSyncTask?.cancel()
         activeInboxSyncTask = nil
         inboxSyncPending = false
@@ -466,43 +510,43 @@ final class MailService: ObservableObject {
 
     func handleAppDidEnterBackground() {
         stopIdle()
-        resetActiveSyncTask()
         scheduleBackgroundRefresh()
         guard settings.isConfigured else { return }
 
-        endBackgroundTaskAssertion()
+        backgroundSyncTask?.cancel()
+        backgroundSyncTask = nil
+        backgroundTaskGuard.end()
+
         let app = UIApplication.shared
-        backgroundTaskID = app.beginBackgroundTask(withName: "com.light.lightemail.backgroundSync") { [weak self] in
-            Task { @MainActor [weak self] in
-                self?.endBackgroundTaskAssertion()
-            }
+        let guardRef = backgroundTaskGuard
+        let taskID = app.beginBackgroundTask(withName: "com.light.lightemail.backgroundSync") { [weak self] in
+            self?.backgroundSyncTask?.cancel()
+            guardRef.end()
         }
+        guardRef.set(taskID)
+        guard taskID != .invalid else { return }
 
-        Task { [weak self] in
-            guard let self else { return }
-            await self.syncInbox()
-
-            // Continue polling during the ~25s background transition window granted by iOS
-            let deadline = Date().addingTimeInterval(25)
-            while Date() < deadline && UIApplication.shared.applicationState == .background && self.backgroundTaskID != .invalid {
-                try? await Task.sleep(nanoseconds: 5_000_000_000)
-                guard UIApplication.shared.applicationState == .background && self.backgroundTaskID != .invalid else { break }
-                self.resetActiveSyncTask()
-                await self.syncInbox()
+        backgroundSyncTask = Task { @MainActor [weak self] in
+            guard let self else {
+                guardRef.end()
+                return
             }
-
-            if UIApplication.shared.applicationState == .background {
+            defer {
+                self.backgroundSyncTask = nil
+                guardRef.end()
+            }
+            guard !Task.isCancelled else { return }
+            _ = await self.syncInboxWithResult(isBackground: true)
+            if !Task.isCancelled, UIApplication.shared.applicationState == .background {
                 self.scheduleBackgroundRefresh()
-                self.endBackgroundTaskAssertion()
             }
         }
     }
 
     private func endBackgroundTaskAssertion() {
-        if backgroundTaskID != .invalid {
-            UIApplication.shared.endBackgroundTask(backgroundTaskID)
-            backgroundTaskID = .invalid
-        }
+        backgroundSyncTask?.cancel()
+        backgroundSyncTask = nil
+        backgroundTaskGuard.end()
     }
 
     func startIdle() {
@@ -755,14 +799,30 @@ final class MailService: ObservableObject {
         UNUserNotificationCenter.current().setBadgeCount(count) { _ in }
     }
 
-    private func notify(about fresh: [EmailMessage]) async {
+    private func notify(about fresh: [EmailMessage], uidValidity: Int?) async {
         let count = settings.isConfigured ? inboxUnreadCount() : 0
         try? await UNUserNotificationCenter.current().setBadgeCount(count)
         let defaults = UserDefaults.standard
-        let last = defaults.object(forKey: "lastNotifiedUid") as? Int
         let inboxName = ImapFolders.inbox(in: folders)
         let inboxEmails = cache[inboxName] ?? fresh
         let newest = inboxEmails.map(\.uid).max() ?? fresh.map(\.uid).max()
+
+        if let uidValidity {
+            let storedValidity = defaults.object(forKey: "lastNotifiedUidValidity") as? Int
+            if let storedValidity, storedValidity != uidValidity {
+                defaults.set(uidValidity, forKey: "lastNotifiedUidValidity")
+                if let newest {
+                    defaults.set(newest, forKey: "lastNotifiedUid")
+                } else {
+                    defaults.removeObject(forKey: "lastNotifiedUid")
+                }
+                return
+            } else if storedValidity == nil {
+                defaults.set(uidValidity, forKey: "lastNotifiedUidValidity")
+            }
+        }
+
+        let last = defaults.object(forKey: "lastNotifiedUid") as? Int
         guard let newest else { return }
 
         // Initial launch baseline setup
@@ -776,7 +836,10 @@ final class MailService: ObservableObject {
         let unseen = candidateMap.values.compactMap(\.first).sorted { $0.uid > $1.uid }
 
         guard let latest = unseen.first else { return }
-        guard settings.enableNotifications else { return }
+        guard settings.enableNotifications else {
+            defaults.set(max(latest.uid, last), forKey: "lastNotifiedUid")
+            return
+        }
 
         let inForeground = UIApplication.shared.applicationState == .active
         if inForeground, NotificationSound.play() {
@@ -862,43 +925,60 @@ final class MailService: ObservableObject {
             backgroundRefreshLastSubmitError = nil
             return
         }
-        let refreshRequest1 = BGAppRefreshTaskRequest(identifier: Self.refreshTaskId)
-        refreshRequest1.earliestBeginDate = Date(timeIntervalSinceNow: 60)
+        let submitError = Self.submitBackgroundRefreshRequests()
+        if let submitError {
+            UserDefaults.standard.set(submitError, forKey: bgLastSubmitErrorKey)
+            backgroundRefreshLastSubmitError = submitError
+        } else {
+            UserDefaults.standard.removeObject(forKey: bgLastSubmitErrorKey)
+            backgroundRefreshLastSubmitError = nil
+        }
+    }
 
-        let refreshRequest2 = BGAppRefreshTaskRequest(identifier: Self.refreshTaskId2)
-        refreshRequest2.earliestBeginDate = Date(timeIntervalSinceNow: 300)
+    /// Safe to call from BGTask.expirationHandler on any queue (touches no UIKit or MainActor state).
+    @discardableResult
+    nonisolated static func submitBackgroundRefreshRequests() -> String? {
+        BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.refreshTaskId2)
+
+        let refreshRequest = BGAppRefreshTaskRequest(identifier: Self.refreshTaskId)
+        refreshRequest.earliestBeginDate = Date(timeIntervalSinceNow: 15 * 60)
 
         let processingRequest = BGProcessingTaskRequest(identifier: Self.processingTaskId)
-        processingRequest.earliestBeginDate = Date(timeIntervalSinceNow: 60)
+        processingRequest.earliestBeginDate = Date(timeIntervalSinceNow: 15 * 60)
         processingRequest.requiresNetworkConnectivity = true
+        processingRequest.requiresExternalPower = false
 
-        var hasFatalError = false
         var lastErrorMessage: String?
 
-        let requests: [BGTaskRequest] = [refreshRequest1, refreshRequest2, processingRequest]
+        let requests: [BGTaskRequest] = [refreshRequest, processingRequest]
         for req in requests {
             do {
                 try BGTaskScheduler.shared.submit(req)
                 bgLogger.debug("Successfully scheduled \(req.identifier, privacy: .public)")
             } catch let error as NSError {
-                // If error code is 1 (cannotSchedule), it means this task identifier is already queued in iOS
-                if error.domain == BGTaskScheduler.errorDomain && error.code == 1 {
-                    bgLogger.debug("Task \(req.identifier, privacy: .public) is already queued in BGTaskScheduler")
+                if error.domain == BGTaskScheduler.errorDomain,
+                   let code = BGTaskScheduler.Error.Code(rawValue: error.code) {
+                    switch code {
+                    case .unavailable:
+                        lastErrorMessage = "Background refresh is unavailable on this device."
+                        bgLogger.error("BGTaskScheduler unavailable for \(req.identifier, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                    case .tooManyPendingTaskRequests:
+                        lastErrorMessage = "Too many pending background tasks."
+                        bgLogger.error("Too many pending tasks for \(req.identifier, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                    case .notPermitted:
+                        lastErrorMessage = "Background task identifier is not permitted in Info.plist."
+                        bgLogger.error("Task not permitted \(req.identifier, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                    @unknown default:
+                        lastErrorMessage = error.localizedDescription
+                        bgLogger.error("Failed to schedule \(req.identifier, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                    }
                 } else {
-                    hasFatalError = true
                     lastErrorMessage = error.localizedDescription
                     bgLogger.error("Failed to schedule \(req.identifier, privacy: .public): \(error.localizedDescription, privacy: .public)")
                 }
             }
         }
-
-        if hasFatalError, let lastErrorMessage {
-            UserDefaults.standard.set(lastErrorMessage, forKey: bgLastSubmitErrorKey)
-            backgroundRefreshLastSubmitError = lastErrorMessage
-        } else {
-            UserDefaults.standard.removeObject(forKey: bgLastSubmitErrorKey)
-            backgroundRefreshLastSubmitError = nil
-        }
+        return lastErrorMessage
     }
 
     func sendTestNotification() {
@@ -976,6 +1056,33 @@ final class MailService: ObservableObject {
         contacts = backup.contacts
         saveContacts()
         return true
+    }
+}
+
+/// Thread-safe guard ensuring UIBackgroundTaskIdentifier is ended exactly once
+/// even if the background sync task completes at the same instant iOS expires it.
+private final class BackgroundTaskGuard: @unchecked Sendable {
+    private let lock = NSLock()
+    private var identifier: UIBackgroundTaskIdentifier = .invalid
+
+    func set(_ newID: UIBackgroundTaskIdentifier) {
+        lock.lock()
+        let previous = identifier
+        identifier = newID
+        lock.unlock()
+        if previous != .invalid && previous != newID {
+            UIApplication.shared.endBackgroundTask(previous)
+        }
+    }
+
+    func end() {
+        lock.lock()
+        let current = identifier
+        identifier = .invalid
+        lock.unlock()
+        if current != .invalid {
+            UIApplication.shared.endBackgroundTask(current)
+        }
     }
 }
 

@@ -44,7 +44,6 @@ final class AppSettings: ObservableObject {
             let pass = Keychain.get("password")
             if !pass.isEmpty {
                 cachedPassword = pass
-                Keychain.set(pass, for: "password")
             }
             return pass
         }
@@ -71,10 +70,10 @@ final class AppSettings: ObservableObject {
         signature = d.string(forKey: "signature") ?? ""
         enableNotifications = d.object(forKey: "enableNotifications") as? Bool ?? true
         requireLock = d.object(forKey: "requireLock") as? Bool ?? true
+        Keychain.ensureAccessibleAfterFirstUnlock("password")
         let pass = Keychain.get("password")
         if !pass.isEmpty {
             cachedPassword = pass
-            Keychain.set(pass, for: "password")
         }
     }
 

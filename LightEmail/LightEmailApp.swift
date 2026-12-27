@@ -15,95 +15,46 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         UNUserNotificationCenter.current().delegate = self
         application.setMinimumBackgroundFetchInterval(UIApplication.backgroundFetchIntervalMinimum)
 
-        let registeredRefresh = BGTaskScheduler.shared.register(
-            forTaskWithIdentifier: MailService.refreshTaskId,
-            using: nil
-        ) { task in
-            guard let task = task as? BGAppRefreshTask else {
-                task.setTaskCompleted(success: false)
-                return
-            }
-            let completion = TaskCompletionGuard(task: task)
-            let work = Task { @MainActor in
-                MailService.shared.resetActiveSyncTask()
-                let success = await MailService.shared.syncInbox()
-                if completion.tryBegin() {
-                    MailService.shared.recordBackgroundRefreshAttempt(outcome: success ? .success : .failed)
-                    MailService.shared.scheduleBackgroundRefresh()
-                    completion.finish(success: success)
-                }
-            }
-            task.expirationHandler = {
-                work.cancel()
-                if completion.tryBegin() {
-                    MailService.shared.scheduleBackgroundRefresh()
-                    MailService.persistBackgroundRefreshAttempt(outcome: .expired)
-                    completion.finish(success: false)
-                }
-            }
-        }
-
-        _ = BGTaskScheduler.shared.register(
-            forTaskWithIdentifier: MailService.refreshTaskId2,
-            using: nil
-        ) { task in
-            guard let task = task as? BGAppRefreshTask else {
-                task.setTaskCompleted(success: false)
-                return
-            }
-            let completion = TaskCompletionGuard(task: task)
-            let work = Task { @MainActor in
-                MailService.shared.resetActiveSyncTask()
-                let success = await MailService.shared.syncInbox()
-                if completion.tryBegin() {
-                    MailService.shared.recordBackgroundRefreshAttempt(outcome: success ? .success : .failed)
-                    MailService.shared.scheduleBackgroundRefresh()
-                    completion.finish(success: success)
-                }
-            }
-            task.expirationHandler = {
-                work.cancel()
-                if completion.tryBegin() {
-                    MailService.shared.scheduleBackgroundRefresh()
-                    MailService.persistBackgroundRefreshAttempt(outcome: .expired)
-                    completion.finish(success: false)
-                }
-            }
-        }
-
-        _ = BGTaskScheduler.shared.register(
-            forTaskWithIdentifier: MailService.processingTaskId,
-            using: nil
-        ) { task in
-            guard let task = task as? BGProcessingTask else {
-                task.setTaskCompleted(success: false)
-                return
-            }
-            let completion = TaskCompletionGuard(task: task)
-            let work = Task { @MainActor in
-                MailService.shared.resetActiveSyncTask()
-                let success = await MailService.shared.syncInbox()
-                if completion.tryBegin() {
-                    MailService.shared.recordBackgroundRefreshAttempt(outcome: success ? .success : .failed)
-                    MailService.shared.scheduleBackgroundRefresh()
-                    completion.finish(success: success)
-                }
-            }
-            task.expirationHandler = {
-                work.cancel()
-                if completion.tryBegin() {
-                    MailService.shared.scheduleBackgroundRefresh()
-                    MailService.persistBackgroundRefreshAttempt(outcome: .expired)
-                    completion.finish(success: false)
-                }
-            }
-        }
+        let registeredRefresh = registerBackgroundTask(identifier: MailService.refreshTaskId)
+        let registeredRefresh2 = registerBackgroundTask(identifier: MailService.refreshTaskId2)
+        let registeredProcessing = registerBackgroundTask(identifier: MailService.processingTaskId)
 
         if !registeredRefresh {
             Self.logger.error("Failed to register BGAppRefreshTask identifier \(MailService.refreshTaskId, privacy: .public)")
         }
-        MailService.shared.setBackgroundRefreshRegistered(registeredRefresh)
+        if !registeredRefresh2 {
+            Self.logger.warning("Failed to register legacy BGAppRefreshTask identifier \(MailService.refreshTaskId2, privacy: .public)")
+        }
+        if !registeredProcessing {
+            Self.logger.warning("Failed to register BGProcessingTask identifier \(MailService.processingTaskId, privacy: .public)")
+        }
+        MailService.shared.setBackgroundRefreshRegistered(registeredRefresh || registeredProcessing)
         return true
+    }
+
+    private func registerBackgroundTask(identifier: String) -> Bool {
+        BGTaskScheduler.shared.register(
+            forTaskWithIdentifier: identifier,
+            using: nil
+        ) { task in
+            let completion = TaskCompletionGuard(task: task)
+            let work = Task { @MainActor in
+                let result = await MailService.shared.syncInboxWithResult(isBackground: true)
+                if completion.tryBegin() {
+                    MailService.shared.recordBackgroundRefreshAttempt(outcome: result.succeeded ? .success : .failed)
+                    MailService.shared.scheduleBackgroundRefresh()
+                    completion.finish(success: result.succeeded)
+                }
+            }
+            task.expirationHandler = {
+                work.cancel()
+                if completion.tryBegin() {
+                    MailService.persistBackgroundRefreshAttempt(outcome: .expired)
+                    _ = MailService.submitBackgroundRefreshRequests()
+                    completion.finish(success: false)
+                }
+            }
+        }
     }
 
     func application(
@@ -111,10 +62,13 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         performFetchWithCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void
     ) {
         Task { @MainActor in
-            MailService.shared.resetActiveSyncTask()
-            let success = await MailService.shared.syncInbox()
+            let result = await MailService.shared.syncInboxWithResult(isBackground: true)
             MailService.shared.scheduleBackgroundRefresh()
-            completionHandler(success ? .newData : .noData)
+            if !result.succeeded {
+                completionHandler(.failed)
+            } else {
+                completionHandler(result.hasNewMessages ? .newData : .noData)
+            }
         }
     }
 
@@ -147,21 +101,30 @@ struct LightEmailApp: App {
                 }
             }
             .onChange(of: service.settings.requireLock) { _, _ in isLocked = false }
+            .task {
+                if scenePhase == .active {
+                    activateForegroundServices()
+                }
+            }
             .onChange(of: scenePhase) { _, phase in
                 switch phase {
                 case .background:
                     isLocked = true
                     service.handleAppDidEnterBackground()
                 case .active:
-                    service.requestNotificationPermission()
-                    service.updateAppBadge()
-                    service.scheduleBackgroundRefresh()
-                    service.handleAppDidBecomeActive()
+                    activateForegroundServices()
                 default:
                     break
                 }
             }
         }
+    }
+
+    private func activateForegroundServices() {
+        service.requestNotificationPermission()
+        service.updateAppBadge()
+        service.scheduleBackgroundRefresh()
+        service.handleAppDidBecomeActive()
     }
 }
 

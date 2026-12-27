@@ -31,30 +31,37 @@ struct IdleNotSupportedError: LocalizedError {
 
 final class ImapClient {
     private let conn: MailConnection
+    private let defaultTimeout: TimeInterval
     private var tagCounter = 0
     private(set) var selectedExists = 0
     private(set) var selectedUidNext: Int?
+    private(set) var selectedUidValidity: Int?
     private(set) var capabilities: Set<String> = []
 
     var mailboxState: MailboxState {
         MailboxState(exists: selectedExists, uidNext: selectedUidNext)
     }
 
-    private init(conn: MailConnection) { self.conn = conn }
+    private init(conn: MailConnection, defaultTimeout: TimeInterval = 30) {
+        self.conn = conn
+        self.defaultTimeout = defaultTimeout
+    }
 
     /// Opens a session, runs `body`, and always closes the connection.
     /// `onOpen` is called right after the connection is created so callers can cancel during
     /// TLS handshake, LOGIN, or SELECT (not only while inside IDLE).
     static func withSession<T>(account: Account, password: String,
+                               ioTimeout: TimeInterval = 20,
+                               commandTimeout: TimeInterval = 30,
                                onOpen: ((ImapClient) -> Void)? = nil,
                                _ body: (ImapClient) async throws -> T) async throws -> T {
         let implicit = account.imapSecurity == .sslTls
-        let conn = MailConnection(host: account.imapHost, port: account.imapPort, implicitTLS: implicit)
-        let client = ImapClient(conn: conn)
+        let conn = MailConnection(host: account.imapHost, port: account.imapPort, implicitTLS: implicit, ioTimeout: ioTimeout)
+        let client = ImapClient(conn: conn, defaultTimeout: commandTimeout)
         defer { conn.close() }
         onOpen?(client)
         try Task.checkCancellation()
-        let greeting = try await conn.readLine() // greeting
+        let greeting = try await conn.readLine(timeout: ioTimeout) // greeting
         client.ingestCapabilities(from: String(decoding: greeting, as: UTF8.self), allowBracketCode: true)
         if !implicit {
             try await client.run("STARTTLS")
@@ -64,7 +71,7 @@ final class ImapClient {
         try await client.run("LOGIN \(quote(account.email)) \(quote(password))")
         let result = try await body(client)
         if !Task.isCancelled {
-            _ = try? await client.run("LOGOUT", timeout: 5)
+            _ = try? await client.run("LOGOUT", timeout: min(5, commandTimeout))
         }
         return result
     }
@@ -78,13 +85,14 @@ final class ImapClient {
     // MARK: Command plumbing
 
     @discardableResult
-    func run(_ command: String, timeout: TimeInterval = 30) async throws -> [ImapResponse] {
+    func run(_ command: String, timeout: TimeInterval? = nil) async throws -> [ImapResponse] {
+        let effectiveTimeout = timeout ?? defaultTimeout
         tagCounter += 1
         let tag = "A\(tagCounter)"
-        try await conn.write("\(tag) \(command)\r\n", timeout: timeout)
+        try await conn.write("\(tag) \(command)\r\n", timeout: effectiveTimeout)
         var untagged: [ImapResponse] = []
         while true {
-            let response = try await readLogicalLine(timeout: timeout)
+            let response = try await readLogicalLine(timeout: effectiveTimeout)
             let text = response.text
             if text.hasPrefix(tag + " ") {
                 let status = String(text.dropFirst(tag.count + 1))
@@ -95,6 +103,7 @@ final class ImapClient {
             if text.hasPrefix("* ") {
                 if let exists = Self.existsCount(text) { selectedExists = exists }
                 if let next = Self.uidNext(in: text) { selectedUidNext = next }
+                if let validity = Self.uidValidity(in: text) { selectedUidValidity = validity }
                 ingestCapabilities(from: text, allowBracketCode: false)
                 untagged.append(response)
             }
@@ -163,6 +172,13 @@ final class ImapClient {
         return Int(digits)
     }
 
+    static func uidValidity(in line: String) -> Int? {
+        let upper = line.uppercased()
+        guard let open = upper.range(of: "[UIDVALIDITY ") else { return nil }
+        let digits = upper[open.upperBound...].prefix(while: { $0.isNumber })
+        return Int(digits)
+    }
+
     private static func existsCount(_ text: String) -> Int? {
         let parts = text.trimmingCharacters(in: .whitespacesAndNewlines)
             .split(whereSeparator: \.isWhitespace)
@@ -193,6 +209,7 @@ final class ImapClient {
     func select(_ folder: String, readOnly: Bool = false) async throws {
         selectedExists = 0
         selectedUidNext = nil
+        selectedUidValidity = nil
         try await run("\(readOnly ? "EXAMINE" : "SELECT") \(Self.quote(folder))")
     }
 

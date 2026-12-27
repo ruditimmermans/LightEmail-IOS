@@ -88,10 +88,75 @@ extension Account {
     }
 }
 
-struct OutgoingAttachment {
+struct OutgoingAttachment: Identifiable {
+    var id = UUID()
     var fileName: String
     var mimeType: String
     var data: Data
+}
+
+/// Parsed fields from an RFC 6068 `mailto:` URL.
+struct MailtoDraft: Equatable {
+    var to: String = ""
+    var cc: String = ""
+    var bcc: String = ""
+    var subject: String = ""
+    var body: String = ""
+
+    init(to: String = "", cc: String = "", bcc: String = "", subject: String = "", body: String = "") {
+        self.to = to
+        self.cc = cc
+        self.bcc = bcc
+        self.subject = subject
+        self.body = body
+    }
+
+    init?(url: URL) {
+        guard url.scheme?.lowercased() == "mailto" else { return nil }
+        let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+
+        var toList: [String] = []
+        var ccList: [String] = []
+        var bccList: [String] = []
+        var subjectValue = ""
+        var bodyParts: [String] = []
+
+        func appendAddresses(_ raw: String, into list: inout [String]) {
+            for part in raw.split(whereSeparator: { $0 == "," || $0 == ";" }) {
+                let trimmed = part.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty, !list.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+                    list.append(trimmed)
+                }
+            }
+        }
+
+        if let path = components?.path, !path.isEmpty {
+            appendAddresses(path, into: &toList)
+        }
+        for item in components?.queryItems ?? [] {
+            let value = item.value ?? ""
+            switch item.name.lowercased() {
+            case "to":
+                appendAddresses(value, into: &toList)
+            case "cc":
+                appendAddresses(value, into: &ccList)
+            case "bcc":
+                appendAddresses(value, into: &bccList)
+            case "subject":
+                if subjectValue.isEmpty { subjectValue = value }
+            case "body":
+                if !value.isEmpty { bodyParts.append(value) }
+            default:
+                break
+            }
+        }
+
+        self.to = toList.joined(separator: ", ")
+        self.cc = ccList.joined(separator: ", ")
+        self.bcc = bccList.joined(separator: ", ")
+        self.subject = subjectValue
+        self.body = bodyParts.joined(separator: "\n")
+    }
 }
 
 struct MailError: LocalizedError {

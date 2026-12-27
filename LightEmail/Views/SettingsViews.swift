@@ -236,6 +236,15 @@ struct SettingsView: View {
                 Text("When \"Keep alive in background\" is enabled, Light Mail stays connected via IMAP IDLE (or polls every 60 seconds) using a silent audio session so new mail arrives immediately without a push server. This uses slightly more battery and stops if you swipe the app closed in the App Switcher.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
+            Section("Default Mail App") {
+                Button("Open iOS Settings") {
+                    if let url = URL(string: UIApplication.openSettingsURLString) {
+                        UIApplication.shared.open(url)
+                    }
+                }
+                Text("To make Light Mail your default email app, open iOS Settings and select Default Mail App.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
             Section("Backup & Restore") {
                 Button("Backup Settings & Accounts") {
                     if let data = service.exportBackup() {

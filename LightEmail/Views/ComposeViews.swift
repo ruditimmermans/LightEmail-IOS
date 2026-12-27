@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import WebKit
+import PhotosUI
 import UniformTypeIdentifiers
 
 /// Renders HTML email with scripts disabled and all remote loads blocked (privacy friendly).
@@ -73,7 +74,13 @@ struct HTMLView: View {
             func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                          decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
                 if action.navigationType == .linkActivated, let url = action.request.url {
-                    UIApplication.shared.open(url)
+                    if url.scheme?.lowercased() == "mailto" {
+                        Task { @MainActor in
+                            MailService.shared.handleIncomingURL(url)
+                        }
+                    } else {
+                        UIApplication.shared.open(url)
+                    }
                     decisionHandler(.cancel)
                 } else {
                     decisionHandler(.allow)
@@ -96,6 +103,8 @@ struct ComposeView: View {
     @State var draft: ComposeDraft
     @Binding var path: [Route]
     @State private var attachments: [OutgoingAttachment] = []
+    @State private var selectedPhotos: [PhotosPickerItem] = []
+    @State private var loadingPhotoCount = 0
     @State private var showCc = false
     @State private var sending = false
     @State private var showImporter = false
@@ -204,21 +213,47 @@ struct ComposeView: View {
                     .frame(minHeight: 260)
             }
             Section("Attachments") {
-                ForEach(attachments.indices, id: \.self) { i in
+                ForEach(attachments) { att in
                     HStack {
-                        Image(systemName: "paperclip")
-                        Text(attachments[i].fileName)
+                        Image(systemName: att.mimeType.hasPrefix("image/") ? "photo" : "paperclip")
+                        VStack(alignment: .leading) {
+                            Text(att.fileName)
+                            Text(ByteCountFormatter.string(fromByteCount: Int64(att.data.count), countStyle: .file))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                         Spacer()
-                        Button(role: .destructive) { attachments.remove(at: i) } label: { Image(systemName: "xmark.circle") }
+                        Button(role: .destructive) { attachments.removeAll { $0.id == att.id } } label: { Image(systemName: "xmark.circle") }
                             .buttonStyle(.borderless)
                     }
                 }
-                Button { showImporter = true } label: { Label("Attach File", systemImage: "plus") }
+                if loadingPhotoCount > 0 {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                        Text("Loading photos…")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                PhotosPicker(
+                    selection: $selectedPhotos,
+                    matching: .images,
+                    preferredItemEncoding: .compatible
+                ) {
+                    Label("Attach Photos", systemImage: "photo.on.rectangle.angled")
+                }
+                Button { showImporter = true } label: { Label("Attach File", systemImage: "paperclip") }
             }
         }
         .themedBackground()
         .task {
             _ = await service.loadSystemContacts(requestPermissionIfNeeded: false)
+        }
+        .onChange(of: selectedPhotos) { _, items in
+            guard !items.isEmpty else { return }
+            let picked = items
+            selectedPhotos = []
+            Task {
+                await loadPickedPhotos(picked)
+            }
         }
         .navigationTitle(LocalizedStringKey(original.title))
         .navigationBarTitleDisplayMode(.inline)
@@ -229,7 +264,7 @@ struct ComposeView: View {
             }
             ToolbarItem(placement: .confirmationAction) {
                 if sending { ProgressView() } else {
-                    Button("Send") { send() }.disabled(draft.to.trimmingCharacters(in: .whitespaces).isEmpty)
+                    Button("Send") { send() }.disabled(loadingPhotoCount > 0 || draft.to.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
             }
         }
@@ -256,6 +291,53 @@ struct ComposeView: View {
                 pickingContactsFor = nil
             }
         }
+    }
+
+    private func loadPickedPhotos(_ items: [PhotosPickerItem]) async {
+        loadingPhotoCount += 1
+        defer { loadingPhotoCount -= 1 }
+        for item in items {
+            guard let rawData = try? await item.loadTransferable(type: Data.self), !rawData.isEmpty else {
+                continue
+            }
+            let contentTypes = item.supportedContentTypes
+            let (data, mimeType, ext) = await Task.detached(priority: .userInitiated) {
+                Self.preparePhotoAttachment(data: rawData, contentTypes: contentTypes)
+            }.value
+            let fileName = Self.nextPhotoFileName(extension: ext, existing: Set(attachments.map(\.fileName)))
+            attachments.append(OutgoingAttachment(fileName: fileName, mimeType: mimeType, data: data))
+        }
+    }
+
+    private static func preparePhotoAttachment(data: Data, contentTypes: [UTType]) -> (Data, String, String) {
+        let header = [UInt8](data.prefix(12))
+        if header.count >= 3, header[0] == 0xFF, header[1] == 0xD8, header[2] == 0xFF {
+            return (data, "image/jpeg", "jpg")
+        }
+        if header.count >= 4, header[0] == 0x89, header[1] == 0x50, header[2] == 0x4E, header[3] == 0x47 {
+            return (data, "image/png", "png")
+        }
+        if header.count >= 4, header[0] == 0x47, header[1] == 0x49, header[2] == 0x46, header[3] == 0x38 {
+            return (data, "image/gif", "gif")
+        }
+        if header.count >= 12,
+           header[0] == 0x52, header[1] == 0x49, header[2] == 0x46, header[3] == 0x46,
+           header[8] == 0x57, header[9] == 0x45, header[10] == 0x42, header[11] == 0x50 {
+            return (data, "image/webp", "webp")
+        }
+        if let image = UIImage(data: data), let jpeg = image.jpegData(compressionQuality: 0.9) {
+            return (jpeg, "image/jpeg", "jpg")
+        }
+        let type = contentTypes.first(where: { $0.conforms(to: .image) }) ?? contentTypes.first
+        return (data, type?.preferredMIMEType ?? "image/jpeg", type?.preferredFilenameExtension ?? "jpg")
+    }
+
+    private static func nextPhotoFileName(extension ext: String, existing: Set<String>) -> String {
+        var index = 1
+        while existing.contains(where: { $0.hasPrefix("photo-\(index).") }) {
+            index += 1
+        }
+        return "photo-\(index).\(ext)"
     }
 
     private func appendEmail(_ email: String, to field: RecipientField) {

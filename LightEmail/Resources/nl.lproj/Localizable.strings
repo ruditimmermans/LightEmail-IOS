@@ -133,3 +133,7 @@
 "No contacts found." = "Geen contacten gevonden.";
 "Suggestions" = "Suggesties";
 "Contacts access is disabled. Allow access in iOS Settings to retrieve email addresses from the Contacts app." = "Toegang tot contacten is uitgeschakeld. Sta toegang toe in iOS-instellingen om e-mailadressen uit de Contacten-app op te halen.";
+"Attach Photos" = "Foto's bijvoegen";
+"Loading photos…" = "Foto's laden…";
+"Default Mail App" = "Standaard mail-app";
+"To make Light Mail your default email app, open iOS Settings and select Default Mail App." = "Om Light Mail als standaard mail-app in te stellen, open je iOS-instellingen en kies je Standaard mail-app.";

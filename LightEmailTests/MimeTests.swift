@@ -68,4 +68,18 @@ final class MimeTests: XCTestCase {
             ParsedEmailAddress(name: "", email: "noreply@example.com"),
         ])
     }
+
+    func testMailtoDraftParsesRecipientsAndQueryFields() {
+        let url = URL(string: "mailto:alice@example.com,bob@example.com?cc=carol@example.com&BCC=dave@example.com&Subject=Hello%20World&body=Line%201%0ALine%202&to=alice@example.com")!
+        let draft = MailtoDraft(url: url)
+        XCTAssertEqual(draft, MailtoDraft(
+            to: "alice@example.com, bob@example.com",
+            cc: "carol@example.com",
+            bcc: "dave@example.com",
+            subject: "Hello World",
+            body: "Line 1\nLine 2"
+        ))
+        XCTAssertEqual(MailtoDraft(url: URL(string: "mailto:")!), MailtoDraft())
+        XCTAssertNil(MailtoDraft(url: URL(string: "https://example.com")!))
+    }
 }

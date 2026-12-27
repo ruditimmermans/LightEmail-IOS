@@ -49,6 +49,7 @@ final class MailService: ObservableObject {
     @Published var emails: [EmailMessage] = []
     @Published var isLoading = false
     @Published var errorMessage: String?
+    @Published var pendingMailto: MailtoDraft?
     @Published var contacts: [Contact] = []
     @Published private(set) var systemContacts: [Contact] = []
     @Published private(set) var contactsAuthorizationStatus: CNAuthorizationStatus = CNContactStore.authorizationStatus(for: .contacts)
@@ -97,6 +98,11 @@ final class MailService: ObservableObject {
     }
 
     var account: Account { settings.account }
+
+    func handleIncomingURL(_ url: URL) {
+        guard let draft = MailtoDraft(url: url) else { return }
+        pendingMailto = draft
+    }
 
     private func connectionInfo() throws -> (Account, String) {
         guard settings.isConfigured else { throw MailError(String(localized: "Add an account in Settings first.")) }

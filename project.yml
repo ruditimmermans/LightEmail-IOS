@@ -28,6 +28,10 @@ targets:
       path: LightEmail/Info.plist
       properties:
         CFBundleDisplayName: Light Mail
+        CFBundleURLTypes:
+          - CFBundleURLName: com.light.lightemail.mailto
+            CFBundleURLSchemes:
+              - mailto
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
@@ -43,6 +47,10 @@ targets:
           - audio
           - fetch
           - processing
+    entitlements:
+      path: LightEmail/LightEmail.entitlements
+      properties:
+        com.apple.developer.mail-client: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.light.lightemail

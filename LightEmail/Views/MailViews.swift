@@ -44,10 +44,28 @@ struct HomeView: View {
             }
             .presentationDetents([.medium, .large])
         }
+        .onAppear { consumePendingMailto() }
+        .onChange(of: service.pendingMailto) { _, _ in consumePendingMailto() }
         .task {
             if service.folders.isEmpty { await service.refreshFolders() }
             await service.refreshEmails()
         }
+    }
+
+    private func consumePendingMailto() {
+        guard let mailto = service.pendingMailto else { return }
+        service.pendingMailto = nil
+        showMenu = false
+        let sig = signatureBlock(settings.signature)
+        let body = mailto.body.isEmpty ? sig : mailto.body + sig
+        let draft = ComposeDraft(
+            to: mailto.to,
+            cc: mailto.cc,
+            bcc: mailto.bcc,
+            subject: mailto.subject,
+            body: body
+        )
+        path.append(.compose(draft))
     }
 }
 

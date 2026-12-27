@@ -103,6 +103,9 @@ struct LightEmailApp: App {
                 }
             }
             .onChange(of: service.settings.requireLock) { _, _ in isLocked = false }
+            .onOpenURL { url in
+                service.handleIncomingURL(url)
+            }
             .task {
                 if scenePhase == .active {
                     activateForegroundServices()

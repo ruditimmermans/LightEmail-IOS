@@ -34,9 +34,25 @@ final class AppSettings: ObservableObject {
     @Published var requireLock: Bool { didSet { defaults.set(requireLock, forKey: "requireLock") } }
     @Published var enableNotifications: Bool { didSet { defaults.set(enableNotifications, forKey: "enableNotifications") } }
 
+    private var cachedPassword: String = ""
+
     var password: String {
-        get { Keychain.get("password") }
-        set { Keychain.set(newValue, for: "password"); objectWillChange.send() }
+        get {
+            if !cachedPassword.isEmpty {
+                return cachedPassword
+            }
+            let pass = Keychain.get("password")
+            if !pass.isEmpty {
+                cachedPassword = pass
+                Keychain.set(pass, for: "password")
+            }
+            return pass
+        }
+        set {
+            cachedPassword = newValue
+            Keychain.set(newValue, for: "password")
+            objectWillChange.send()
+        }
     }
 
     var accent: Color { useColorMode ? Self.postGreen : .primary }
@@ -55,6 +71,11 @@ final class AppSettings: ObservableObject {
         signature = d.string(forKey: "signature") ?? ""
         enableNotifications = d.object(forKey: "enableNotifications") as? Bool ?? true
         requireLock = d.object(forKey: "requireLock") as? Bool ?? true
+        let pass = Keychain.get("password")
+        if !pass.isEmpty {
+            cachedPassword = pass
+            Keychain.set(pass, for: "password")
+        }
     }
 
     private func save(_ account: Account, key: String) {
@@ -98,6 +119,7 @@ struct LocalStore {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         let dir = base.appendingPathComponent("LightEmail", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try? FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], forPath: dir.path)
         return dir
     }()
 

@@ -34,7 +34,6 @@ jobs:
         run: |
           set -o pipefail
           xcodebuild build \
-            -quiet \
             -project LightEmail.xcodeproj \
             -scheme LightEmail \
             -configuration Release \

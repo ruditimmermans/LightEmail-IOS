@@ -25,7 +25,6 @@ targets:
     sources:
       - LightEmail
     info:
-      path: LightEmail/Info.plist
       properties:
         CFBundleDisplayName: Light Mail
         UILaunchScreen: {}
@@ -47,7 +46,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.light.lightemail
         PRODUCT_NAME: LightMail
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        GENERATE_INFOPLIST_FILE: NO
+        GENERATE_INFOPLIST_FILE: YES
         CODE_SIGN_IDENTITY: "-"
         CODE_SIGNING_REQUIRED: "NO"
       configs:

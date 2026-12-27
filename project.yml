@@ -25,6 +25,7 @@ targets:
     sources:
       - LightEmail
     info:
+      path: LightEmail/Info.plist
       properties:
         CFBundleDisplayName: Light Mail
         UILaunchScreen: {}

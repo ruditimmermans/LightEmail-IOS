@@ -53,11 +53,11 @@ jobs:
             ENABLE_PREVIEWS=NO \
             2>&1 | tee build.log
 
-      - name: Package unsigned IPA
+      - name: Package IPA
         run: |
           mkdir Payload
           cp -R build/Build/Products/Release-iphoneos/LightMail.app Payload/
-          zip -qry LightMail-unsigned.ipa Payload
+          zip -qry LightMail.ipa Payload
 
       - uses: actions/upload-artifact@v7
         with:

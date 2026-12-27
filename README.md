@@ -35,16 +35,9 @@ LightEmail is primarily made for personal use; I only want to share the tool wit
 * No advertisements
 * No analytics and no tracking
 
-## Building
+## Install
 
-The Xcode project is generated with [XcodeGen](https://github.com/yonaskolb/XcodeGen) (macOS):
-
-```sh
-brew install xcodegen
-xcodegen generate
-open LightEmail.xcodeproj
-```
-Requires Xcode 15+ and iOS 17+. There are no third-party dependencies: IMAP, SMTP and MIME handling are implemented in `LightEmail/Mail`.
+Install [BariStore](https://barismd.github.io/BariStore/), then download the latest artifacts from the [Actions](https://github.com/ruditimmermans/LightEmail-IOS/actions) section and install this .ipa file via BariStore.
 
 ## License
 

@@ -763,8 +763,12 @@ final class MailService: ObservableObject {
         let inboxEmails = cache[inboxName] ?? fresh
         let newest = inboxEmails.map(\.uid).max() ?? fresh.map(\.uid).max()
         guard let newest else { return }
-        defer { defaults.set(max(newest, last ?? 0), forKey: "lastNotifiedUid") }
-        guard let last else { return }
+
+        // Initial launch baseline setup
+        guard let last else {
+            defaults.set(newest, forKey: "lastNotifiedUid")
+            return
+        }
 
         let unreadFromCache = inboxEmails.filter { !$0.isRead && $0.uid > last }
         let candidateMap = Dictionary(grouping: fresh + unreadFromCache, by: \.uid)
@@ -772,8 +776,12 @@ final class MailService: ObservableObject {
 
         guard let latest = unseen.first else { return }
         guard settings.enableNotifications else { return }
+
         let inForeground = UIApplication.shared.applicationState == .active
-        if inForeground, NotificationSound.play() { return }
+        if inForeground, NotificationSound.play() {
+            defaults.set(max(latest.uid, last), forKey: "lastNotifiedUid")
+            return
+        }
 
         let content = UNMutableNotificationContent()
         content.title = unseen.count == 1
@@ -784,8 +792,13 @@ final class MailService: ObservableObject {
         content.badge = NSNumber(value: count)
 
         let requestIdentifier = "email-\(latest.id)"
-        try? await UNUserNotificationCenter.current().add(
-            UNNotificationRequest(identifier: requestIdentifier, content: content, trigger: nil))
+        do {
+            try await UNUserNotificationCenter.current().add(
+                UNNotificationRequest(identifier: requestIdentifier, content: content, trigger: nil))
+            defaults.set(max(latest.uid, last), forKey: "lastNotifiedUid")
+        } catch {
+            bgLogger.error("Failed to post notification: \(error.localizedDescription, privacy: .public)")
+        }
     }
 
     func setBackgroundRefreshRegistered(_ registered: Bool) {

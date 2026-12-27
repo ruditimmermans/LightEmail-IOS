@@ -26,11 +26,11 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             let completion = TaskCompletionGuard(task: task)
             let work = Task { @MainActor in
                 MailService.shared.resetActiveSyncTask()
-                MailService.shared.scheduleBackgroundRefresh()
                 let success = await MailService.shared.syncInbox()
                 if completion.tryBegin() {
                     MailService.shared.recordBackgroundRefreshAttempt(outcome: success ? .success : .failed)
                     completion.finish(success: success)
+                    MailService.shared.scheduleBackgroundRefresh()
                 }
             }
             task.expirationHandler = {
@@ -53,11 +53,11 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             let completion = TaskCompletionGuard(task: task)
             let work = Task { @MainActor in
                 MailService.shared.resetActiveSyncTask()
-                MailService.shared.scheduleBackgroundRefresh()
                 let success = await MailService.shared.syncInbox()
                 if completion.tryBegin() {
                     MailService.shared.recordBackgroundRefreshAttempt(outcome: success ? .success : .failed)
                     completion.finish(success: success)
+                    MailService.shared.scheduleBackgroundRefresh()
                 }
             }
             task.expirationHandler = {
@@ -80,11 +80,11 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             let completion = TaskCompletionGuard(task: task)
             let work = Task { @MainActor in
                 MailService.shared.resetActiveSyncTask()
-                MailService.shared.scheduleBackgroundRefresh()
                 let success = await MailService.shared.syncInbox()
                 if completion.tryBegin() {
                     MailService.shared.recordBackgroundRefreshAttempt(outcome: success ? .success : .failed)
                     completion.finish(success: success)
+                    MailService.shared.scheduleBackgroundRefresh()
                 }
             }
             task.expirationHandler = {

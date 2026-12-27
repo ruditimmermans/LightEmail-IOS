@@ -45,7 +45,8 @@ jobs:
             ONLY_ACTIVE_ARCH=YES \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
+            CODE_SIGN_IDENTITY="-" \
+            AD_HOC_CODE_SIGNING_ALLOWED=YES \
             DEBUG_INFORMATION_FORMAT=none \
             ENABLE_BITCODE=NO \
             RUN_CLANG_STATIC_ANALYZER=NO \

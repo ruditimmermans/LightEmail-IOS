@@ -37,7 +37,7 @@ LightEmail is primarily made for personal use; I only want to share the tool wit
 
 ## Install
 
-Install [BariStore](https://barismd.github.io/BariStore/), then download the latest artifacts from the [Actions](https://github.com/ruditimmermans/LightEmail-IOS/actions) section and install this .ipa file via BariStore.
+Install [BariStore](https://barismd.github.io/BariStore/), then download the latest release from the [Releases](https://github.com/ruditimmermans/LightEmail-IOS/releases) section and install this .ipa file via BariStore.
 
 ## License
 

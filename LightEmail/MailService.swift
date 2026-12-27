@@ -492,6 +492,7 @@ final class MailService: ObservableObject {
             }
 
             if UIApplication.shared.applicationState == .background {
+                self.scheduleBackgroundRefresh()
                 self.endBackgroundTaskAssertion()
             }
         }
@@ -871,18 +872,32 @@ final class MailService: ObservableObject {
         processingRequest.earliestBeginDate = Date(timeIntervalSinceNow: 60)
         processingRequest.requiresNetworkConnectivity = true
 
-        do {
-            try BGTaskScheduler.shared.submit(refreshRequest1)
-            try? BGTaskScheduler.shared.submit(refreshRequest2)
-            try? BGTaskScheduler.shared.submit(processingRequest)
+        var hasFatalError = false
+        var lastErrorMessage: String?
+
+        let requests: [BGTaskRequest] = [refreshRequest1, refreshRequest2, processingRequest]
+        for req in requests {
+            do {
+                try BGTaskScheduler.shared.submit(req)
+                bgLogger.debug("Successfully scheduled \(req.identifier, privacy: .public)")
+            } catch let error as NSError {
+                // If error code is 1 (cannotSchedule), it means this task identifier is already queued in iOS
+                if error.domain == BGTaskSchedulerErrorDomain && error.code == 1 {
+                    bgLogger.debug("Task \(req.identifier, privacy: .public) is already queued in BGTaskScheduler")
+                } else {
+                    hasFatalError = true
+                    lastErrorMessage = error.localizedDescription
+                    bgLogger.error("Failed to schedule \(req.identifier, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                }
+            }
+        }
+
+        if hasFatalError, let lastErrorMessage {
+            UserDefaults.standard.set(lastErrorMessage, forKey: bgLastSubmitErrorKey)
+            backgroundRefreshLastSubmitError = lastErrorMessage
+        } else {
             UserDefaults.standard.removeObject(forKey: bgLastSubmitErrorKey)
             backgroundRefreshLastSubmitError = nil
-            bgLogger.debug("Scheduled multi-lane BGAppRefreshTask & BGProcessingTask")
-        } catch {
-            let message = error.localizedDescription
-            UserDefaults.standard.set(message, forKey: bgLastSubmitErrorKey)
-            backgroundRefreshLastSubmitError = message
-            bgLogger.error("Failed to schedule BGAppRefreshTask: \(message, privacy: .public)")
         }
     }
 

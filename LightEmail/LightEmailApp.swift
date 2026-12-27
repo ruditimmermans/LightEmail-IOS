@@ -29,13 +29,14 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
                 let success = await MailService.shared.syncInbox()
                 if completion.tryBegin() {
                     MailService.shared.recordBackgroundRefreshAttempt(outcome: success ? .success : .failed)
-                    completion.finish(success: success)
                     MailService.shared.scheduleBackgroundRefresh()
+                    completion.finish(success: success)
                 }
             }
             task.expirationHandler = {
                 work.cancel()
                 if completion.tryBegin() {
+                    MailService.shared.scheduleBackgroundRefresh()
                     MailService.persistBackgroundRefreshAttempt(outcome: .expired)
                     completion.finish(success: false)
                 }
@@ -56,13 +57,14 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
                 let success = await MailService.shared.syncInbox()
                 if completion.tryBegin() {
                     MailService.shared.recordBackgroundRefreshAttempt(outcome: success ? .success : .failed)
-                    completion.finish(success: success)
                     MailService.shared.scheduleBackgroundRefresh()
+                    completion.finish(success: success)
                 }
             }
             task.expirationHandler = {
                 work.cancel()
                 if completion.tryBegin() {
+                    MailService.shared.scheduleBackgroundRefresh()
                     MailService.persistBackgroundRefreshAttempt(outcome: .expired)
                     completion.finish(success: false)
                 }
@@ -83,13 +85,14 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
                 let success = await MailService.shared.syncInbox()
                 if completion.tryBegin() {
                     MailService.shared.recordBackgroundRefreshAttempt(outcome: success ? .success : .failed)
-                    completion.finish(success: success)
                     MailService.shared.scheduleBackgroundRefresh()
+                    completion.finish(success: success)
                 }
             }
             task.expirationHandler = {
                 work.cancel()
                 if completion.tryBegin() {
+                    MailService.shared.scheduleBackgroundRefresh()
                     MailService.persistBackgroundRefreshAttempt(outcome: .expired)
                     completion.finish(success: false)
                 }
@@ -110,6 +113,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         Task { @MainActor in
             MailService.shared.resetActiveSyncTask()
             let success = await MailService.shared.syncInbox()
+            MailService.shared.scheduleBackgroundRefresh()
             completionHandler(success ? .newData : .noData)
         }
     }

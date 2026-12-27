@@ -12,11 +12,15 @@ enum NotificationSound {
     }
 
     /// Plays the built-in sound; returns false when it cannot be played.
+    @MainActor
     @discardableResult
     static func play() -> Bool {
         guard let url = fileURL else { return false }
-        try? AVAudioSession.sharedInstance().setCategory(.ambient)
-        try? AVAudioSession.sharedInstance().setActive(true)
+        if !BackgroundAudioKeepAlive.shared.isRunning {
+            let session = AVAudioSession.sharedInstance()
+            try? session.setCategory(.ambient, options: [.mixWithOthers])
+            try? session.setActive(true)
+        }
         guard let p = try? AVAudioPlayer(contentsOf: url) else { return false }
         player = p
         return p.play()

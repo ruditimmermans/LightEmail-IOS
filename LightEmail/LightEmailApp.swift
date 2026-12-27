@@ -37,6 +37,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             forTaskWithIdentifier: identifier,
             using: nil
         ) { task in
+            _ = MailService.submitBackgroundRefreshRequests()
             let completion = TaskCompletionGuard(task: task)
             let work = Task { @MainActor in
                 let result = await MailService.shared.syncInboxWithResult(isBackground: true)
@@ -63,6 +64,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     ) {
         Task { @MainActor in
             let result = await MailService.shared.syncInboxWithResult(isBackground: true)
+            MailService.shared.recordBackgroundRefreshAttempt(outcome: result.succeeded ? .success : .failed)
             MailService.shared.scheduleBackgroundRefresh()
             if !result.succeeded {
                 completionHandler(.failed)

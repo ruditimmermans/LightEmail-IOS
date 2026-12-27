@@ -194,6 +194,12 @@ struct SettingsView: View {
             }
             Section("Notifications") {
                 Toggle("New email notifications", isOn: $settings.enableNotifications)
+                Toggle("Keep alive in background", isOn: Binding(
+                    get: { settings.backgroundKeepAlive },
+                    set: { enabled in
+                        settings.backgroundKeepAlive = enabled
+                        service.syncBackgroundKeepAlive()
+                    }))
                 NotificationSoundRow()
                 HStack {
                     Text("Live updates")
@@ -227,7 +233,7 @@ struct SettingsView: View {
                 Button("Test Notification (Locks screen / 3s)") {
                     service.sendTestNotification()
                 }
-                Text("While the app is open, IMAP IDLE detects new mail immediately (or polls every 60 seconds if your server does not support IDLE). In the background, iOS does not allow always-on connections, so mail is checked via periodic background refresh scheduled by iOS. Swiping the app closed in the App Switcher disables background refresh until you open it again.")
+                Text("When \"Keep alive in background\" is enabled, Light Mail stays connected via IMAP IDLE (or polls every 60 seconds) using a silent audio session so new mail arrives immediately without a push server. This uses slightly more battery and stops if you swipe the app closed in the App Switcher.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
             Section("Backup & Restore") {

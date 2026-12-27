@@ -39,7 +39,7 @@ final class MailService: ObservableObject {
     static let processingTaskId = "com.light.lightemail.processing"
     private static let syncLimit = 50
     private static let fallbackPollSeconds: UInt64 = 60
-    private static let idleRefreshSeconds: TimeInterval = 9 * 60
+    private static let idleRefreshSeconds: TimeInterval = 4 * 60
     private static let pathDebounceSeconds: UInt64 = 1_500_000_000
 
     let settings = AppSettings()
@@ -110,6 +110,7 @@ final class MailService: ObservableObject {
 
     func resetAll() {
         stopIdle()
+        BackgroundAudioKeepAlive.shared.stop()
         serverSupportsIdle = nil
         cache = [:]; folders = []; emails = []; folderAttributes = [:]
         ["emails.json", "folders.json", "folderAttributes.json"].forEach(LocalStore.remove)
@@ -140,6 +141,7 @@ final class MailService: ObservableObject {
         serverSupportsIdle = nil
         await refreshFolders()
         await refreshEmails()
+        syncBackgroundKeepAlive()
         restartIdle()
         scheduleBackgroundRefresh()
     }
@@ -484,9 +486,18 @@ final class MailService: ObservableObject {
         case stopped
     }
 
+    func syncBackgroundKeepAlive() {
+        if settings.isConfigured && settings.backgroundKeepAlive {
+            BackgroundAudioKeepAlive.shared.start()
+        } else {
+            BackgroundAudioKeepAlive.shared.stop()
+        }
+    }
+
     func handleAppDidBecomeActive() {
         endBackgroundTaskAssertion()
         refreshBackgroundRefreshStatus()
+        syncBackgroundKeepAlive()
         let shouldSyncOnResume = hasActivatedOnce
         hasActivatedOnce = true
         startIdle()
@@ -509,10 +520,26 @@ final class MailService: ObservableObject {
     }
 
     func handleAppDidEnterBackground() {
-        stopIdle()
         scheduleBackgroundRefresh()
-        guard settings.isConfigured else { return }
+        guard settings.isConfigured else {
+            stopIdle()
+            BackgroundAudioKeepAlive.shared.stop()
+            return
+        }
 
+        if settings.backgroundKeepAlive {
+            BackgroundAudioKeepAlive.shared.start()
+            if BackgroundAudioKeepAlive.shared.isRunning {
+                endBackgroundTaskAssertion()
+                startIdle()
+                return
+            }
+        } else {
+            BackgroundAudioKeepAlive.shared.stop()
+        }
+
+        // Fallback when keep-alive is disabled or audio could not be activated.
+        stopIdle()
         backgroundSyncTask?.cancel()
         backgroundSyncTask = nil
         backgroundTaskGuard.end()
@@ -733,7 +760,9 @@ final class MailService: ObservableObject {
                 }
                 guard previous != signature else { return }
                 self.lastPathSignature = signature
-                guard UIApplication.shared.applicationState == .active, self.settings.isConfigured else { return }
+                let shouldKeepIdle = UIApplication.shared.applicationState == .active
+                    || (self.settings.backgroundKeepAlive && BackgroundAudioKeepAlive.shared.isRunning)
+                guard shouldKeepIdle, self.settings.isConfigured else { return }
                 self.pathDebounceTask?.cancel()
                 if !satisfied {
                     self.pauseIdleForOffline()
@@ -744,9 +773,12 @@ final class MailService: ObservableObject {
                     try? await Task.sleep(nanoseconds: Self.pathDebounceSeconds)
                     guard !Task.isCancelled, let self,
                           self.networkSatisfied,
-                          UIApplication.shared.applicationState == .active,
                           self.settings.isConfigured else { return }
+                    let stillKeepIdle = UIApplication.shared.applicationState == .active
+                        || (self.settings.backgroundKeepAlive && BackgroundAudioKeepAlive.shared.isRunning)
+                    guard stillKeepIdle else { return }
                     self.restartIdleLoop()
+                    _ = await self.syncInbox(isBackground: UIApplication.shared.applicationState != .active)
                 }
             }
         }
@@ -941,10 +973,10 @@ final class MailService: ObservableObject {
         BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.refreshTaskId2)
 
         let refreshRequest = BGAppRefreshTaskRequest(identifier: Self.refreshTaskId)
-        refreshRequest.earliestBeginDate = Date(timeIntervalSinceNow: 15 * 60)
+        refreshRequest.earliestBeginDate = Date(timeIntervalSinceNow: 5 * 60)
 
         let processingRequest = BGProcessingTaskRequest(identifier: Self.processingTaskId)
-        processingRequest.earliestBeginDate = Date(timeIntervalSinceNow: 15 * 60)
+        processingRequest.earliestBeginDate = Date(timeIntervalSinceNow: 5 * 60)
         processingRequest.requiresNetworkConnectivity = true
         processingRequest.requiresExternalPower = false
 

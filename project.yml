@@ -40,6 +40,7 @@ targets:
           - com.light.lightemail.refresh2
           - com.light.lightemail.processing
         UIBackgroundModes:
+          - audio
           - fetch
           - processing
     settings:

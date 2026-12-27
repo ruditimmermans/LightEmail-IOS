@@ -114,7 +114,8 @@
 "Waiting for network" = "Wachten op netwerk";
 "Disconnected" = "Verbroken";
 "Reconnecting" = "Opnieuw verbinden";
-"While the app is open, IMAP IDLE detects new mail immediately (or polls every 60 seconds if your server does not support IDLE). In the background, iOS does not allow always-on connections, so mail is checked via periodic background refresh scheduled by iOS. Swiping the app closed in the App Switcher disables background refresh until you open it again." = "Zolang de app open is, detecteert IMAP IDLE nieuwe e-mail direct (of controleert elke 60 seconden als je server geen IDLE ondersteunt). Op de achtergrond staat iOS geen permanente verbindingen toe, dus e-mail wordt gecontroleerd via de periodieke achtergrondverversing van iOS. Als je de app in de appkiezer wegveegt, wordt achtergrondverversing uitgeschakeld totdat je de app weer opent.";
+"Keep alive in background" = "Actief houden op de achtergrond";
+"When \"Keep alive in background\" is enabled, Light Mail stays connected via IMAP IDLE (or polls every 60 seconds) using a silent audio session so new mail arrives immediately without a push server. This uses slightly more battery and stops if you swipe the app closed in the App Switcher." = "Wanneer \"Actief houden op de achtergrond\" is ingeschakeld, blijft Light Mail verbonden via IMAP IDLE (of controleert elke 60 seconden) met een stille audiosessie, zodat nieuwe e-mail direct binnenkomt zonder pushserver. Dit gebruikt iets meer batterij en stopt als je de app in de appkiezer wegveegt.";
 "Background refresh" = "Achtergrondverversing";
 "Scheduled" = "Ingepland";
 "Scheduling error" = "Planningsfout";

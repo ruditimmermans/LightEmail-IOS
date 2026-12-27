@@ -4,8 +4,6 @@ A Free Software, minimalistic and privacy friendly email app. This is the native
 
 LightEmail is primarily made for personal use; I only want to share the tool with others if they want to use it and are able to use it.
 
-> **Status:** the code was written without access to Xcode and has **not been compiled or run yet**. Expect to fix a few compile errors and to test against a real IMAP/SMTP server on first build.
-
 ## Highlights
 
 * Easy navigation

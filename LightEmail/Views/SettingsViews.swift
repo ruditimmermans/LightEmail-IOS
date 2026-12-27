@@ -522,6 +522,16 @@ struct AboutView: View {
                 Text("License & Open Source").font(.headline)
                 Text("Distributed under the terms of the GNU General Public License v3.0 (GPLv3).")
                 Link("View GPL License Online", destination: URL(string: "https://www.gnu.org/licenses/gpl-3.0.html")!)
+                Text("Support Development").font(.headline)
+                Text("If you find Light Mail useful, consider supporting its development on Ko-fi.")
+                Link(destination: URL(string: "https://ko-fi.com/ruditimmermans")!) {
+                    Label("Support on Ko-fi", systemImage: "cup.and.saucer.fill")
+                        .fontWeight(.semibold)
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .background(Color(red: 1.0, green: 0x5E / 255, blue: 0x5B / 255), in: RoundedRectangle(cornerRadius: 10))
+                }
                 Text("Version: \(version)").font(.footnote).foregroundStyle(.secondary)
                 Text("Copyright © 2026-2027 By Rudi Timmermans").font(.footnote).foregroundStyle(.secondary)
             }

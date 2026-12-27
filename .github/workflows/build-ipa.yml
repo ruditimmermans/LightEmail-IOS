@@ -61,8 +61,8 @@ jobs:
 
       - uses: actions/upload-artifact@v7
         with:
-          name: LightMail-unsigned-ipa
-          path: LightMail-unsigned.ipa
+          name: LightMail-ipa
+          path: LightMail.ipa
           compression-level: 0
 
       - uses: actions/upload-artifact@v7

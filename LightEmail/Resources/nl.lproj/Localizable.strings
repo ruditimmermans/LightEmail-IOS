@@ -140,3 +140,7 @@
 "Support Development" = "Ontwikkeling ondersteunen";
 "If you find Light Mail useful, consider supporting its development on Ko-fi." = "Als je Light Mail nuttig vindt, kun je de ontwikkeling ondersteunen via Ko-fi.";
 "Support on Ko-fi" = "Steun op Ko-fi";
+"Remind if app is closed" = "Herinnering als app wordt gesloten";
+"When \"Remind if app is closed\" is enabled, Light Mail posts a reminder notification if you swipe the app closed while it is running so you can tap it to reopen. Because iOS does not allow apps to stay open after being swiped away, delivery is best-effort." = "Wanneer \"Herinnering als app wordt gesloten\" is ingeschakeld, stuurt Light Mail een melding als je de app wegveegt terwijl deze actief is, zodat je erop kunt tikken om de app weer te openen. Omdat iOS apps na het wegvegen direct afsluit, wordt de melding zo goed mogelijk afgeleverd.";
+"Light Mail was closed" = "Light Mail is gesloten";
+"Tap to reopen Light Mail so new emails keep arriving in the background." = "Tik om Light Mail opnieuw te openen, zodat nieuwe e-mails op de achtergrond blijven binnenkomen.";

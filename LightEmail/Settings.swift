@@ -34,6 +34,7 @@ final class AppSettings: ObservableObject {
     @Published var requireLock: Bool { didSet { defaults.set(requireLock, forKey: "requireLock") } }
     @Published var enableNotifications: Bool { didSet { defaults.set(enableNotifications, forKey: "enableNotifications") } }
     @Published var backgroundKeepAlive: Bool { didSet { defaults.set(backgroundKeepAlive, forKey: "backgroundKeepAlive") } }
+    @Published var notifyOnForceClose: Bool { didSet { defaults.set(notifyOnForceClose, forKey: "notifyOnForceClose") } }
 
     private var cachedPassword: String = ""
 
@@ -71,6 +72,7 @@ final class AppSettings: ObservableObject {
         signature = d.string(forKey: "signature") ?? ""
         enableNotifications = d.object(forKey: "enableNotifications") as? Bool ?? true
         backgroundKeepAlive = d.object(forKey: "backgroundKeepAlive") as? Bool ?? true
+        notifyOnForceClose = d.bool(forKey: "notifyOnForceClose")
         requireLock = d.object(forKey: "requireLock") as? Bool ?? true
         Keychain.ensureAccessibleAfterFirstUnlock("password")
         let pass = Keychain.get("password")

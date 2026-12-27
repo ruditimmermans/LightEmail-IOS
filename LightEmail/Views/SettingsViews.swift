@@ -200,6 +200,16 @@ struct SettingsView: View {
                         settings.backgroundKeepAlive = enabled
                         service.syncBackgroundKeepAlive()
                     }))
+                Toggle("Remind if app is closed", isOn: Binding(
+                    get: { settings.notifyOnForceClose },
+                    set: { enabled in
+                        settings.notifyOnForceClose = enabled
+                        if enabled {
+                            service.requestNotificationPermission()
+                        } else {
+                            service.clearForceCloseReminderNotification()
+                        }
+                    }))
                 NotificationSoundRow()
                 HStack {
                     Text("Live updates")
@@ -234,6 +244,8 @@ struct SettingsView: View {
                     service.sendTestNotification()
                 }
                 Text("When \"Keep alive in background\" is enabled, Light Mail stays connected via IMAP IDLE (or polls every 60 seconds) using a silent audio session so new mail arrives immediately without a push server. This uses slightly more battery and stops if you swipe the app closed in the App Switcher.")
+                    .font(.footnote).foregroundStyle(.secondary)
+                Text("When \"Remind if app is closed\" is enabled, Light Mail posts a reminder notification if you swipe the app closed while it is running so you can tap it to reopen. Because iOS does not allow apps to stay open after being swiped away, delivery is best-effort.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
             Section("Default Mail App") {

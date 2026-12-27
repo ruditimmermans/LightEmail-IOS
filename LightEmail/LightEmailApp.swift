@@ -74,6 +74,10 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         }
     }
 
+    func applicationWillTerminate(_ application: UIApplication) {
+        MailService.shared.handleAppWillTerminate()
+    }
+
     func userNotificationCenter(
         _ center: UNUserNotificationCenter,
         willPresent notification: UNNotification

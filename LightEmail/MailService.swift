@@ -37,6 +37,7 @@ final class MailService: ObservableObject {
     static let refreshTaskId = "com.light.lightemail.refresh"
     static let refreshTaskId2 = "com.light.lightemail.refresh2"
     static let processingTaskId = "com.light.lightemail.processing"
+    static let forceCloseNotificationId = "com.light.lightemail.forceCloseReminder"
     private static let syncLimit = 50
     private static let fallbackPollSeconds: UInt64 = 60
     private static let idleRefreshSeconds: TimeInterval = 4 * 60
@@ -130,6 +131,7 @@ final class MailService: ObservableObject {
     func resetAll() {
         stopIdle()
         BackgroundAudioKeepAlive.shared.stop()
+        clearForceCloseReminderNotification()
         serverSupportsIdle = nil
         cache = [:]; folders = []; emails = []; folderAttributes = [:]
         ["emails.json", "folders.json", "folderAttributes.json"].forEach(LocalStore.remove)
@@ -514,6 +516,7 @@ final class MailService: ObservableObject {
     }
 
     func handleAppDidBecomeActive() {
+        clearForceCloseReminderNotification()
         endBackgroundTaskAssertion()
         refreshBackgroundRefreshStatus()
         syncBackgroundKeepAlive()
@@ -1052,6 +1055,38 @@ final class MailService: ObservableObject {
                 Task { @MainActor in self.errorMessage = error.localizedDescription }
             }
         }
+    }
+
+    func clearForceCloseReminderNotification() {
+        let center = UNUserNotificationCenter.current()
+        center.removePendingNotificationRequests(withIdentifiers: [Self.forceCloseNotificationId])
+        center.removeDeliveredNotifications(withIdentifiers: [Self.forceCloseNotificationId])
+    }
+
+    /// Best-effort local notification when iOS terminates the running app (e.g. swiped away in App Switcher).
+    /// Blocks briefly so the XPC request reaches `usernoted` before the process exits.
+    func handleAppWillTerminate() {
+        guard settings.notifyOnForceClose, settings.isConfigured else { return }
+
+        let content = UNMutableNotificationContent()
+        content.title = String(localized: "Light Mail was closed")
+        content.body = String(localized: "Tap to reopen Light Mail so new emails keep arriving in the background.")
+        content.sound = .default
+
+        let request = UNNotificationRequest(
+            identifier: Self.forceCloseNotificationId,
+            content: content,
+            trigger: UNTimeIntervalNotificationTrigger(timeInterval: 1, repeats: false)
+        )
+
+        let semaphore = DispatchSemaphore(value: 0)
+        UNUserNotificationCenter.current().add(request) { error in
+            if let error {
+                bgLogger.error("Failed to schedule force-close reminder: \(error.localizedDescription, privacy: .public)")
+            }
+            semaphore.signal()
+        }
+        _ = semaphore.wait(timeout: .now() + 1.5)
     }
 
     // MARK: Contacts

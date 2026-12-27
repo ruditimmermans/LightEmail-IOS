@@ -127,3 +127,9 @@
 "succeeded" = "erfolgreich";
 "failed" = "fehlgeschlagen";
 "timed out" = "Zeitüberschreitung";
+"Add to Address Book" = "Zum Adressbuch hinzufügen";
+"iOS Contacts" = "iOS-Kontakte";
+"Import from iOS Contacts" = "Aus iOS-Kontakten importieren";
+"No contacts found." = "Keine Kontakte gefunden.";
+"Suggestions" = "Vorschläge";
+"Contacts access is disabled. Allow access in iOS Settings to retrieve email addresses from the Contacts app." = "Der Zugriff auf Kontakte ist deaktiviert. Erlaube den Zugriff in den iOS-Einstellungen, um E-Mail-Adressen aus der Kontakte-App abzurufen.";

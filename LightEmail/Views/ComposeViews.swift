@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import WebKit
 import UniformTypeIdentifiers
 
@@ -85,6 +86,11 @@ struct HTMLView: View {
 // MARK: - Compose
 
 struct ComposeView: View {
+    private enum RecipientField: String, Identifiable, Hashable {
+        case to, cc, bcc
+        var id: String { rawValue }
+    }
+
     @EnvironmentObject var service: MailService
     @EnvironmentObject var settings: AppSettings
     @State var draft: ComposeDraft
@@ -93,8 +99,9 @@ struct ComposeView: View {
     @State private var showCc = false
     @State private var sending = false
     @State private var showImporter = false
-    @State private var showContacts = false
+    @State private var pickingContactsFor: RecipientField?
     @State private var confirmDiscard = false
+    @FocusState private var focusedRecipientField: RecipientField?
     private let original: ComposeDraft
 
     init(draft: ComposeDraft, path: Binding<[Route]>) {
@@ -105,26 +112,68 @@ struct ComposeView: View {
 
     private var isDirty: Bool { draft != original || !attachments.isEmpty }
 
+    private var activeRecipientText: String {
+        switch focusedRecipientField {
+        case .to: return draft.to
+        case .cc: return draft.cc
+        case .bcc: return draft.bcc
+        case nil: return ""
+        }
+    }
+
+    private var activeRecipientQuery: String {
+        let text = activeRecipientText
+        let lastSep = text.lastIndex(where: { $0 == "," || $0 == ";" })
+        let token = lastSep.map { text[text.index(after: $0)...] } ?? text[...]
+        return token.trimmingCharacters(in: .whitespaces)
+    }
+
+    private var recipientSuggestions: [Contact] {
+        let query = activeRecipientQuery
+        guard !query.isEmpty else { return [] }
+        let existing = Set(MimeText.addresses(in: activeRecipientText).map { $0.lowercased() })
+        return Array(
+            service.allContacts.filter { contact in
+                let emailLower = contact.email.lowercased()
+                guard !existing.contains(emailLower) else { return false }
+                return contact.name.localizedCaseInsensitiveContains(query)
+                    || contact.email.localizedCaseInsensitiveContains(query)
+            }.prefix(5)
+        )
+    }
+
     var body: some View {
         Form {
             Section {
                 HStack {
                     Text("To").foregroundStyle(.secondary)
                     TextField("", text: $draft.to)
+                        .focused($focusedRecipientField, equals: .to)
                         .keyboardType(.emailAddress).textInputAutocapitalization(.never).autocorrectionDisabled()
-                    Button { showContacts = true } label: { Image(systemName: "person.crop.circle.badge.plus") }
+                    Button { pickingContactsFor = .to } label: { Image(systemName: "person.crop.circle.badge.plus") }
                         .buttonStyle(.borderless)
+                        .accessibilityLabel("Select Contact")
                 }
                 if showCc || !draft.cc.isEmpty || !draft.bcc.isEmpty {
                     HStack {
                         Text("Cc").foregroundStyle(.secondary)
-                        TextField("", text: $draft.cc).keyboardType(.emailAddress)
+                        TextField("", text: $draft.cc)
+                            .focused($focusedRecipientField, equals: .cc)
+                            .keyboardType(.emailAddress)
                             .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        Button { pickingContactsFor = .cc } label: { Image(systemName: "person.crop.circle.badge.plus") }
+                            .buttonStyle(.borderless)
+                            .accessibilityLabel("Select Contact")
                     }
                     HStack {
                         Text("Bcc").foregroundStyle(.secondary)
-                        TextField("", text: $draft.bcc).keyboardType(.emailAddress)
+                        TextField("", text: $draft.bcc)
+                            .focused($focusedRecipientField, equals: .bcc)
+                            .keyboardType(.emailAddress)
                             .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        Button { pickingContactsFor = .bcc } label: { Image(systemName: "person.crop.circle.badge.plus") }
+                            .buttonStyle(.borderless)
+                            .accessibilityLabel("Select Contact")
                     }
                 } else {
                     Button("Add Cc/Bcc") { showCc = true }
@@ -132,6 +181,21 @@ struct ComposeView: View {
                 HStack {
                     Text("Subject").foregroundStyle(.secondary)
                     TextField("", text: $draft.subject)
+                }
+            }
+            if !recipientSuggestions.isEmpty {
+                Section("Suggestions") {
+                    ForEach(recipientSuggestions) { contact in
+                        Button {
+                            applySuggestion(contact)
+                        } label: {
+                            VStack(alignment: .leading) {
+                                Text(contact.name)
+                                Text(contact.email).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        .foregroundStyle(.primary)
+                    }
                 }
             }
             Section {
@@ -153,6 +217,9 @@ struct ComposeView: View {
             }
         }
         .themedBackground()
+        .task {
+            _ = await service.loadSystemContacts(requestPermissionIfNeeded: false)
+        }
         .navigationTitle(LocalizedStringKey(original.title))
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(true)
@@ -183,13 +250,48 @@ struct ComposeView: View {
                 }
             }
         }
-        .sheet(isPresented: $showContacts) {
+        .sheet(item: $pickingContactsFor) { field in
             ContactPicker { contact in
-                draft.to = draft.to.trimmingCharacters(in: .whitespaces).isEmpty
-                    ? contact.email : draft.to + ", " + contact.email
-                showContacts = false
+                appendEmail(contact.email, to: field)
+                pickingContactsFor = nil
             }
         }
+    }
+
+    private func appendEmail(_ email: String, to field: RecipientField) {
+        let current: String
+        switch field {
+        case .to: current = draft.to
+        case .cc: current = draft.cc
+        case .bcc: current = draft.bcc
+        }
+        let existing = Set(MimeText.addresses(in: current).map { $0.lowercased() })
+        guard !existing.contains(email.lowercased()) else { return }
+        let trimmed = current.trimmingCharacters(in: .whitespacesAndNewlines)
+        let updated = trimmed.isEmpty ? email : trimmed + ", " + email
+        switch field {
+        case .to: draft.to = updated
+        case .cc: draft.cc = updated
+        case .bcc: draft.bcc = updated
+        }
+    }
+
+    private func applySuggestion(_ contact: Contact) {
+        guard let field = focusedRecipientField else { return }
+        let updated = replacingLastToken(in: activeRecipientText, with: contact.email)
+        switch field {
+        case .to: draft.to = updated
+        case .cc: draft.cc = updated
+        case .bcc: draft.bcc = updated
+        }
+    }
+
+    private func replacingLastToken(in text: String, with email: String) -> String {
+        if let lastSep = text.lastIndex(where: { $0 == "," || $0 == ";" }) {
+            let prefix = text[...lastSep].trimmingCharacters(in: .whitespaces)
+            return prefix + " " + email
+        }
+        return email
     }
 
     private func send() {
@@ -205,22 +307,53 @@ struct ComposeView: View {
 
 struct ContactPicker: View {
     @EnvironmentObject var service: MailService
+    @Environment(\.dismiss) private var dismiss
     let pick: (Contact) -> Void
     @State private var search = ""
 
+    private var filtered: [Contact] {
+        service.allContacts.filter {
+            search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) || $0.email.localizedCaseInsensitiveContains(search)
+        }
+    }
+
     var body: some View {
         NavigationStack {
-            List(service.contacts.filter {
-                search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) || $0.email.localizedCaseInsensitiveContains(search)
-            }) { c in
-                Button { pick(c) } label: {
-                    VStack(alignment: .leading) { Text(c.name); Text(c.email).font(.caption).foregroundStyle(.secondary) }
+            List {
+                ForEach(filtered) { c in
+                    Button { pick(c) } label: {
+                        VStack(alignment: .leading) { Text(c.name); Text(c.email).font(.caption).foregroundStyle(.secondary) }
+                    }
+                    .foregroundStyle(.primary)
                 }
-                .foregroundStyle(.primary)
+                if filtered.isEmpty {
+                    Text("No contacts found.")
+                        .foregroundStyle(.secondary)
+                }
+                if service.isContactsAccessDenied {
+                    Section {
+                        Text("Contacts access is disabled. Allow access in iOS Settings to retrieve email addresses from the Contacts app.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                        Button("Open iOS Settings") {
+                            if let url = URL(string: UIApplication.openSettingsURLString) {
+                                UIApplication.shared.open(url)
+                            }
+                        }
+                    }
+                }
             }
             .searchable(text: $search, prompt: "Search contacts…")
+            .task {
+                _ = await service.loadSystemContacts(requestPermissionIfNeeded: true)
+            }
             .navigationTitle("Select Contact")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+            }
         }
     }
 }

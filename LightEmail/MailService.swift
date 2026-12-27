@@ -50,6 +50,8 @@ final class MailService: ObservableObject {
     @Published var isLoading = false
     @Published var errorMessage: String?
     @Published var contacts: [Contact] = []
+    @Published private(set) var systemContacts: [Contact] = []
+    @Published private(set) var contactsAuthorizationStatus: CNAuthorizationStatus = CNContactStore.authorizationStatus(for: .contacts)
     @Published private(set) var idleStatus: IdleStatus = .stopped
     @Published private(set) var backgroundRefreshRegistered = true
     @Published private(set) var backgroundRefreshStatus: UIBackgroundRefreshStatus = UIApplication.shared.backgroundRefreshStatus
@@ -73,6 +75,7 @@ final class MailService: ObservableObject {
     private var serverSupportsIdle: Bool?
     private let backgroundTaskGuard = BackgroundTaskGuard()
     private var backgroundSyncTask: Task<Void, Never>?
+    private var contactsChangeObserver: NSObjectProtocol?
 
     private init() {
         cache = LocalStore.load([String: [EmailMessage]].self, name: "emails.json") ?? [:]
@@ -81,6 +84,16 @@ final class MailService: ObservableObject {
         contacts = LocalStore.load([Contact].self, name: "contacts.json") ?? []
         emails = cache[currentFolder] ?? []
         reloadBackgroundRefreshDiagnostics()
+        contactsChangeObserver = NotificationCenter.default.addObserver(
+            forName: .CNContactStoreDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                _ = await self.loadSystemContacts(requestPermissionIfNeeded: false)
+            }
+        }
     }
 
     var account: Account { settings.account }
@@ -501,6 +514,10 @@ final class MailService: ObservableObject {
         let shouldSyncOnResume = hasActivatedOnce
         hasActivatedOnce = true
         startIdle()
+        Task { [weak self] in
+            guard let self else { return }
+            _ = await self.loadSystemContacts(requestPermissionIfNeeded: false)
+        }
         if shouldSyncOnResume && settings.isConfigured {
             Task { [weak self] in
                 guard let self else { return }
@@ -1033,13 +1050,73 @@ final class MailService: ObservableObject {
 
     // MARK: Contacts
 
+    static func hasContactsAccess(_ status: CNAuthorizationStatus) -> Bool {
+        // Raw value 4 is CNAuthorizationStatus.limited (iOS 18+); checked by rawValue for Xcode 15 SDK compatibility.
+        status == .authorized || status.rawValue == 4
+    }
+
+    var isContactsAccessGranted: Bool {
+        Self.hasContactsAccess(contactsAuthorizationStatus)
+    }
+
+    var isContactsAccessDenied: Bool {
+        contactsAuthorizationStatus == .denied || contactsAuthorizationStatus == .restricted
+    }
+
+    /// Combined contacts from the local address book and the iOS Contacts app, deduplicated by email address.
+    var allContacts: [Contact] {
+        var byEmail: [String: Contact] = [:]
+        for contact in systemContacts {
+            let key = contact.email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if !key.isEmpty { byEmail[key] = contact }
+        }
+        for contact in contacts {
+            let key = contact.email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if !key.isEmpty { byEmail[key] = contact }
+        }
+        return byEmail.values.sorted {
+            $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+        }
+    }
+
+    /// Contacts retrieved from the iOS Contacts app that are not already stored in the local address book.
+    var systemOnlyContacts: [Contact] {
+        let localEmails = Set(contacts.map { $0.email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
+        return systemContacts.filter {
+            !localEmails.contains($0.email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+        }
+    }
+
+    func localContact(forEmail email: String) -> Contact? {
+        let target = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !target.isEmpty else { return nil }
+        return contacts.first { $0.email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == target }
+    }
+
+    func systemContact(forEmail email: String) -> Contact? {
+        let target = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !target.isEmpty else { return nil }
+        return systemContacts.first { $0.email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == target }
+    }
+
     private func saveContacts() {
         contacts.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
         LocalStore.save(contacts, name: "contacts.json")
     }
 
     func addContact(name: String, email: String) {
-        contacts.append(Contact(name: name.isEmpty ? email : name, email: email))
+        let trimmedEmail = email.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedEmail.isEmpty else { return }
+        let resolvedName = trimmedName.isEmpty ? trimmedEmail : trimmedName
+        if let i = contacts.firstIndex(where: {
+            $0.email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == trimmedEmail.lowercased()
+        }) {
+            contacts[i].name = resolvedName
+            contacts[i].email = trimmedEmail
+        } else {
+            contacts.append(Contact(name: resolvedName, email: trimmedEmail))
+        }
         saveContacts()
     }
 
@@ -1052,25 +1129,105 @@ final class MailService: ObservableObject {
         saveContacts()
     }
 
-    /// Copies email addresses from the system contacts; returns the number of new contacts.
-    func importSystemContacts() async -> Int? {
+    nonisolated private static func requestContactsAccess() async -> Bool {
         let store = CNContactStore()
-        guard (try? await store.requestAccess(for: .contacts)) == true else { return nil }
-        let keys = [CNContactGivenNameKey, CNContactFamilyNameKey, CNContactEmailAddressesKey] as [CNKeyDescriptor]
-        var known = Set(contacts.map { $0.email.lowercased().trimmingCharacters(in: .whitespaces) })
-        var added = 0
-        let request = CNContactFetchRequest(keysToFetch: keys)
-        try? store.enumerateContacts(with: request) { c, _ in
-            let name = [c.givenName, c.familyName].filter { !$0.isEmpty }.joined(separator: " ")
-            for value in c.emailAddresses {
-                let email = (value.value as String).trimmingCharacters(in: .whitespaces)
-                if !email.isEmpty, known.insert(email.lowercased()).inserted {
-                    self.contacts.append(Contact(name: name.isEmpty ? email : name, email: email))
-                    added += 1
+        return (try? await store.requestAccess(for: .contacts)) ?? false
+    }
+
+    nonisolated private static func fetchSystemContactsFromStore() async throws -> [Contact] {
+        try await Task.detached(priority: .userInitiated) {
+            let store = CNContactStore()
+            let keys: [CNKeyDescriptor] = [
+                CNContactFormatter.descriptorForRequiredKeys(for: .fullName),
+                CNContactGivenNameKey as CNKeyDescriptor,
+                CNContactFamilyNameKey as CNKeyDescriptor,
+                CNContactOrganizationNameKey as CNKeyDescriptor,
+                CNContactNicknameKey as CNKeyDescriptor,
+                CNContactEmailAddressesKey as CNKeyDescriptor,
+            ]
+            let request = CNContactFetchRequest(keysToFetch: keys)
+            request.unifyResults = true
+            var results: [Contact] = []
+            var seen = Set<String>()
+            try store.enumerateContacts(with: request) { c, _ in
+                let formatted = CNContactFormatter.string(from: c, style: .fullName)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let resolvedName: String
+                if !formatted.isEmpty {
+                    resolvedName = formatted
+                } else {
+                    let parts = [c.givenName, c.familyName]
+                        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                        .filter { !$0.isEmpty }
+                        .joined(separator: " ")
+                    if !parts.isEmpty {
+                        resolvedName = parts
+                    } else if !c.organizationName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        resolvedName = c.organizationName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    } else {
+                        resolvedName = c.nickname.trimmingCharacters(in: .whitespacesAndNewlines)
+                    }
+                }
+                for value in c.emailAddresses {
+                    let email = (value.value as String).trimmingCharacters(in: .whitespacesAndNewlines)
+                    let normalized = email.lowercased()
+                    if !email.isEmpty, seen.insert(normalized).inserted {
+                        results.append(Contact(name: resolvedName.isEmpty ? email : resolvedName, email: email))
+                    }
                 }
             }
+            results.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+            return results
+        }.value
+    }
+
+    /// Retrieves email addresses from the iOS Contacts app; requests permission if needed when `requestPermissionIfNeeded` is true.
+    @discardableResult
+    func loadSystemContacts(requestPermissionIfNeeded: Bool = false) async -> Bool {
+        var status = CNContactStore.authorizationStatus(for: .contacts)
+        contactsAuthorizationStatus = status
+        if status == .notDetermined {
+            guard requestPermissionIfNeeded else { return false }
+            let granted = await Self.requestContactsAccess()
+            status = CNContactStore.authorizationStatus(for: .contacts)
+            contactsAuthorizationStatus = status
+            guard granted || Self.hasContactsAccess(status) else { return false }
+        } else if !Self.hasContactsAccess(status) {
+            systemContacts = []
+            return false
         }
-        saveContacts()
+        do {
+            let fetched = try await Self.fetchSystemContactsFromStore()
+            let existingIDs = Dictionary(
+                systemContacts.map { ($0.email.lowercased(), $0.id) },
+                uniquingKeysWith: { first, _ in first }
+            )
+            systemContacts = fetched.map { c in
+                var copy = c
+                if let id = existingIDs[c.email.lowercased()] { copy.id = id }
+                return copy
+            }
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    /// Copies email addresses from the iOS Contacts app into the local address book; returns the number of new contacts.
+    func importSystemContacts() async -> Int? {
+        guard await loadSystemContacts(requestPermissionIfNeeded: true) else { return nil }
+        var known = Set(contacts.map { $0.email.lowercased().trimmingCharacters(in: .whitespacesAndNewlines) })
+        var added = 0
+        for contact in systemContacts {
+            let email = contact.email.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !email.isEmpty, known.insert(email.lowercased()).inserted {
+                contacts.append(Contact(name: contact.name, email: email))
+                added += 1
+            }
+        }
+        if added > 0 {
+            saveContacts()
+        }
         return added
     }
 

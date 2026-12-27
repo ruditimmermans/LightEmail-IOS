@@ -134,6 +134,48 @@ enum MimeText {
         }
     }
 
+    /// Splits "Name <a@b.c>, \"Other, Name\" <d@e.f>" into deduplicated name/email pairs.
+    static func parsedAddresses(in field: String) -> [ParsedEmailAddress] {
+        var rawParts: [String] = []
+        var depth = 0
+        var current = ""
+        var inQuotes = false
+        for ch in field {
+            if ch == "\"" { inQuotes.toggle() }
+            if ch == "<" && !inQuotes { depth += 1 }
+            if ch == ">" && !inQuotes { depth = max(0, depth - 1) }
+            if (ch == "," || ch == ";") && depth == 0 && !inQuotes {
+                rawParts.append(current); current = ""
+            } else { current.append(ch) }
+        }
+        rawParts.append(current)
+
+        let quoteTrim = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"'"))
+        var seen = Set<String>()
+        var result: [ParsedEmailAddress] = []
+        for part in rawParts {
+            let trimmed = part.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let name: String
+            let email: String
+            if let lt = trimmed.lastIndex(of: "<"), let gt = trimmed.lastIndex(of: ">"), lt < gt {
+                email = String(trimmed[trimmed.index(after: lt)..<gt]).trimmingCharacters(in: .whitespacesAndNewlines)
+                name = String(trimmed[..<lt]).trimmingCharacters(in: quoteTrim)
+            } else if trimmed.contains("@") {
+                email = trimmed
+                name = ""
+            } else {
+                continue
+            }
+            guard !email.isEmpty, email.contains("@") else { continue }
+            let key = email.lowercased()
+            if seen.insert(key).inserted {
+                result.append(ParsedEmailAddress(name: name, email: email))
+            }
+        }
+        return result
+    }
+
     /// Returns the bare address from "Name <a@b.c>".
     static func bareAddress(_ field: String) -> String {
         addresses(in: field).first ?? field
@@ -145,6 +187,18 @@ enum MimeText {
             name = String(field[..<lt]).trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: "\"")))
         }
         return name.isEmpty ? bareAddress(field) : name
+    }
+}
+
+struct ParsedEmailAddress: Hashable, Identifiable {
+    var name: String
+    var email: String
+    var id: String { email.lowercased() }
+
+    var displayLabel: String {
+        name.isEmpty || name.caseInsensitiveCompare(email) == .orderedSame
+            ? email
+            : "\(name) <\(email)>"
     }
 }
 

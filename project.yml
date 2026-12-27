@@ -34,7 +34,7 @@ targets:
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
         NSFaceIDUsageDescription: Unlock Light Mail with Face ID.
-        NSContactsUsageDescription: Import email addresses into the local address book.
+        NSContactsUsageDescription: Retrieve email addresses from your contacts for composing emails and your address book.
         BGTaskSchedulerPermittedIdentifiers:
           - com.light.lightemail.refresh
           - com.light.lightemail.refresh2

@@ -218,6 +218,13 @@ struct EmailRow: View {
 // MARK: - Detail
 
 struct EmailDetailView: View {
+    private struct ContactEditorRequest: Identifiable {
+        let id = UUID()
+        let existing: Contact?
+        let name: String
+        let email: String
+    }
+
     @EnvironmentObject var service: MailService
     @EnvironmentObject var settings: AppSettings
     @State var email: EmailMessage
@@ -226,6 +233,31 @@ struct EmailDetailView: View {
     @State private var downloading: String?
     @State private var confirmDelete = false
     @State private var showMove = false
+    @State private var showPickContactToAdd = false
+    @State private var contactEditorRequest: ContactEditorRequest?
+
+    private var senderAddress: ParsedEmailAddress? {
+        MimeText.parsedAddresses(in: email.sender).first
+    }
+
+    private var emailContacts: [ParsedEmailAddress] {
+        let me = settings.account.email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let fields = [email.sender, email.replyTo ?? "", email.to ?? "", email.cc ?? ""]
+        var seen = Set<String>()
+        var results: [ParsedEmailAddress] = []
+        for field in fields {
+            for parsed in MimeText.parsedAddresses(in: field) {
+                let key = parsed.email.lowercased()
+                if key != me && seen.insert(key).inserted {
+                    results.append(parsed)
+                }
+            }
+        }
+        if results.isEmpty, let sender = senderAddress {
+            results.append(sender)
+        }
+        return results
+    }
 
     var body: some View {
         ScrollView {
@@ -255,6 +287,17 @@ struct EmailDetailView: View {
                     Button { forward() } label: { Label("Forward", systemImage: "arrowshape.turn.up.right") }
                 } label: { Image(systemName: "arrowshape.turn.up.left") }
                 Menu {
+                    if !emailContacts.isEmpty {
+                        Button {
+                            if emailContacts.count == 1, let single = emailContacts.first {
+                                openContactEditor(for: single)
+                            } else {
+                                showPickContactToAdd = true
+                            }
+                        } label: {
+                            Label("Add to Address Book", systemImage: "person.crop.circle.badge.plus")
+                        }
+                    }
                     Button { service.setRead(email, false); email.isRead = false } label: {
                         Label("Mark Unread", systemImage: "envelope.badge")
                     }
@@ -273,13 +316,48 @@ struct EmailDetailView: View {
                 Button(f.displayName) { Task { await service.move(email, to: f.name); path.removeAll() } }
             }
         }
+        .confirmationDialog("Add to Address Book", isPresented: $showPickContactToAdd, titleVisibility: .visible) {
+            ForEach(emailContacts) { candidate in
+                Button(candidate.displayLabel) {
+                    openContactEditor(for: candidate)
+                }
+            }
+        }
+        .sheet(item: $contactEditorRequest) { req in
+            ContactEditor(contact: req.existing, initialName: req.name, initialEmail: req.email)
+        }
         .quickLookPreview($previewURL)
         .task { email = await service.loadContent(email) }
     }
 
+    private func openContactEditor(for candidate: ParsedEmailAddress) {
+        if let existing = service.localContact(forEmail: candidate.email) {
+            contactEditorRequest = ContactEditorRequest(existing: existing, name: existing.name, email: existing.email)
+        } else {
+            let fallbackName = candidate.name.isEmpty
+                ? (service.systemContact(forEmail: candidate.email)?.name ?? "")
+                : candidate.name
+            contactEditorRequest = ContactEditorRequest(existing: nil, name: fallbackName, email: candidate.email)
+        }
+    }
+
     private var header: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("From: \(email.sender)")
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text("From: \(email.sender)")
+                Spacer(minLength: 4)
+                if let sender = senderAddress {
+                    let isSaved = service.localContact(forEmail: sender.email) != nil
+                    Button {
+                        openContactEditor(for: sender)
+                    } label: {
+                        Image(systemName: isSaved ? "person.crop.circle.badge.checkmark" : "person.crop.circle.badge.plus")
+                            .foregroundStyle(settings.accent)
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel(Text(isSaved ? "Edit Contact" : "Add to Address Book"))
+                }
+            }
             if let to = email.to { Text("To: \(to)") }
             if let cc = email.cc { Text("Cc: \(cc)") }
             if let d = email.date { Text("Date: \(d.formatted(date: .abbreviated, time: .shortened))") }

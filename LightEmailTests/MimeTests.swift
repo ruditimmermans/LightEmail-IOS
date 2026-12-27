@@ -57,4 +57,15 @@ final class MimeTests: XCTestCase {
         let decoded = MimeText.decodeQuotedPrintable(Data("a=3Db=\r\nc".utf8))
         XCTAssertEqual(String(decoding: decoded, as: UTF8.self), "a=bc")
     }
+
+    func testParsedAddressesExtractsNamesEmailsAndDeduplicates() {
+        let header = "\"Doe, John\" <john@example.com>, Jane Smith <jane@example.com>, plain@example.com, <noreply@example.com>, JOHN@example.com, Unknown"
+        let parsed = MimeText.parsedAddresses(in: header)
+        XCTAssertEqual(parsed, [
+            ParsedEmailAddress(name: "Doe, John", email: "john@example.com"),
+            ParsedEmailAddress(name: "Jane Smith", email: "jane@example.com"),
+            ParsedEmailAddress(name: "", email: "plain@example.com"),
+            ParsedEmailAddress(name: "", email: "noreply@example.com"),
+        ])
+    }
 }

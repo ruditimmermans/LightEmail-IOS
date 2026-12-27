@@ -346,32 +346,78 @@ struct AddressBookView: View {
     @EnvironmentObject var settings: AppSettings
     @State private var search = ""
     @State private var editing: Contact?
+    @State private var importingContact: Contact?
     @State private var adding = false
     @State private var info: String?
 
-    private var filtered: [Contact] {
+    private var filteredLocal: [Contact] {
         service.contacts.filter {
+            search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) || $0.email.localizedCaseInsensitiveContains(search)
+        }
+    }
+
+    private var filteredSystem: [Contact] {
+        service.systemOnlyContacts.filter {
             search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) || $0.email.localizedCaseInsensitiveContains(search)
         }
     }
 
     var body: some View {
         List {
-            ForEach(filtered) { c in
-                Button { editing = c } label: {
-                    VStack(alignment: .leading) {
-                        Text(c.name).font(.system(size: settings.textSize))
-                        Text(c.email).font(.system(size: max(12, settings.textSize - 3))).foregroundStyle(.secondary)
+            if !filteredLocal.isEmpty {
+                Section("Address Book") {
+                    ForEach(filteredLocal) { c in
+                        Button { editing = c } label: {
+                            VStack(alignment: .leading) {
+                                Text(c.name).font(.system(size: settings.textSize))
+                                Text(c.email).font(.system(size: max(12, settings.textSize - 3))).foregroundStyle(.secondary)
+                            }
+                        }
+                        .foregroundStyle(.primary)
+                    }
+                    .onDelete { offsets in
+                        for c in offsets.map({ filteredLocal[$0] }) { service.delete(c) }
                     }
                 }
-                .foregroundStyle(.primary)
             }
-            .onDelete { offsets in
-                for c in offsets.map({ filtered[$0] }) { service.delete(c) }
+            if !filteredSystem.isEmpty {
+                Section("iOS Contacts") {
+                    ForEach(filteredSystem) { c in
+                        Button { importingContact = c } label: {
+                            VStack(alignment: .leading) {
+                                Text(c.name).font(.system(size: settings.textSize))
+                                Text(c.email).font(.system(size: max(12, settings.textSize - 3))).foregroundStyle(.secondary)
+                            }
+                        }
+                        .foregroundStyle(.primary)
+                    }
+                }
+            }
+            if filteredLocal.isEmpty && filteredSystem.isEmpty {
+                Text("No contacts found.")
+                    .foregroundStyle(.secondary)
+            }
+            if service.isContactsAccessDenied {
+                Section {
+                    Text("Contacts access is disabled. Allow access in iOS Settings to retrieve email addresses from the Contacts app.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    Button("Open iOS Settings") {
+                        if let url = URL(string: UIApplication.openSettingsURLString) {
+                            UIApplication.shared.open(url)
+                        }
+                    }
+                }
             }
         }
         .themedBackground()
         .searchable(text: $search, prompt: "Search contacts…")
+        .refreshable {
+            _ = await service.loadSystemContacts(requestPermissionIfNeeded: true)
+        }
+        .task {
+            _ = await service.loadSystemContacts(requestPermissionIfNeeded: true)
+        }
         .navigationTitle("Address Book")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -386,11 +432,14 @@ struct AddressBookView: View {
                         }
                     }
                 } label: { Image(systemName: "square.and.arrow.down") }
+                    .accessibilityLabel("Import from iOS Contacts")
                 Button { adding = true } label: { Image(systemName: "plus") }
+                    .accessibilityLabel("Add Contact")
             }
         }
         .sheet(isPresented: $adding) { ContactEditor(contact: nil) }
         .sheet(item: $editing) { ContactEditor(contact: $0) }
+        .sheet(item: $importingContact) { ContactEditor(contact: nil, initialName: $0.name, initialEmail: $0.email) }
         .alert(info ?? "", isPresented: Binding(get: { info != nil }, set: { if !$0 { info = nil } })) {
             Button("OK", role: .cancel) {}
         }
@@ -401,8 +450,14 @@ struct ContactEditor: View {
     @EnvironmentObject var service: MailService
     @Environment(\.dismiss) private var dismiss
     let contact: Contact?
-    @State private var name = ""
-    @State private var email = ""
+    @State private var name: String
+    @State private var email: String
+
+    init(contact: Contact?, initialName: String = "", initialEmail: String = "") {
+        self.contact = contact
+        _name = State(initialValue: contact?.name ?? initialName)
+        _email = State(initialValue: contact?.email ?? initialEmail)
+    }
 
     var body: some View {
         NavigationStack {
@@ -417,20 +472,19 @@ struct ContactEditor: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
+                        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let trimmedEmail = email.trimmingCharacters(in: .whitespacesAndNewlines)
                         if var c = contact {
-                            c.name = name; c.email = email
+                            c.name = trimmedName.isEmpty ? trimmedEmail : trimmedName
+                            c.email = trimmedEmail
                             service.update(c)
                         } else {
-                            service.addContact(name: name, email: email)
+                            service.addContact(name: trimmedName, email: trimmedEmail)
                         }
                         dismiss()
                     }
-                    .disabled(email.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .disabled(email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
-            }
-            .onAppear {
-                name = contact?.name ?? ""
-                email = contact?.email ?? ""
             }
         }
     }

@@ -26,6 +26,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: Install XcodeGen
         run: |
@@ -88,7 +90,39 @@ jobs:
           else
             TAG="latest"
             SHORT_SHA="${GITHUB_SHA:0:7}"
+            PREV_SHA=""
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              PREV_SHA=$(gh api "repos/${GITHUB_REPOSITORY}/git/refs/tags/${TAG}" --jq '.object.sha' 2>/dev/null || true)
+            fi
+            if [[ -z "${PREV_SHA}" || "${PREV_SHA}" == "0000000000000000000000000000000000000000" ]]; then
+              PREV_SHA="${{ github.event.before }}"
+            fi
+
+            PREV_COMMIT=""
+            if [[ -n "${PREV_SHA}" && "${PREV_SHA}" != "0000000000000000000000000000000000000000" ]]; then
+              PREV_COMMIT=$(git rev-parse "${PREV_SHA}^{commit}" 2>/dev/null || true)
+            fi
+
+            CHANGES=""
+            COMPARE_URL=""
+            if [[ -n "${PREV_COMMIT}" && "${PREV_COMMIT}" != "${GITHUB_SHA}" ]]; then
+              CHANGES=$(git log --no-merges --pretty=format:"- %s (\`%h\`)" "${PREV_COMMIT}..${GITHUB_SHA}")
+              if [[ -z "${CHANGES}" ]]; then
+                CHANGES=$(git log --pretty=format:"- %s (\`%h\`)" "${PREV_COMMIT}..${GITHUB_SHA}")
+              fi
+              COMPARE_URL="https://github.com/${GITHUB_REPOSITORY}/compare/${PREV_COMMIT:0:7}...${SHORT_SHA}"
+            else
+              CHANGES=$(git log -n 1 --pretty=format:"- %s (\`%h\`)" "${GITHUB_SHA}")
+            fi
+
             NOTES="Latest automated build from \`main\` (commit \`${SHORT_SHA}\`)."
+            if [[ -n "${CHANGES}" ]]; then
+              NOTES="${NOTES}"$'\n\n'"### Changes"$'\n'"${CHANGES}"
+            fi
+            if [[ -n "${COMPARE_URL}" ]]; then
+              NOTES="${NOTES}"$'\n\n'"**Full Changelog**: ${COMPARE_URL}"
+            fi
+
             if gh release view "$TAG" >/dev/null 2>&1; then
               gh api "repos/${GITHUB_REPOSITORY}/git/refs/tags/${TAG}" -X PATCH -f sha="${GITHUB_SHA}" -F force=true
               gh release upload "$TAG" LightMail.ipa --clobber

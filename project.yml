@@ -12,8 +12,10 @@ settings:
     Debug:
       SWIFT_OPTIMIZATION_LEVEL: "-Onone"
       GCC_OPTIMIZATION_LEVEL: "0"
+      ENABLE_PREVIEWS: YES
     Release:
       SWIFT_OPTIMIZATION_LEVEL: "-O"
+      ENABLE_PREVIEWS: NO
 targets:
   LightEmail:
     type: application
@@ -48,8 +50,10 @@ targets:
         Debug:
           SWIFT_OPTIMIZATION_LEVEL: "-Onone"
           GCC_OPTIMIZATION_LEVEL: "0"
+          ENABLE_PREVIEWS: YES
         Release:
           SWIFT_OPTIMIZATION_LEVEL: "-O"
+          ENABLE_PREVIEWS: NO
     scheme:
       testTargets:
         - LightEmailTests

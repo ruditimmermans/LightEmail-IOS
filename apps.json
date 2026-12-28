@@ -23,13 +23,13 @@
       "screenshotURLs": [],
       "versions": [
         {
-          "version": "1.7",
+          "version": "1.8",
           "buildVersion": "1",
-          "date": "2026-12-28T13:00:41Z",
-          "localizedDescription": "Light Mail v1.7 (build 1) — latest automated build from `main` (commit `d743fb2`).\n\n### Changes\n- Ad-hoc sign IPA with entitlements for widgets and bump version to 1.7 (`f76540c`)\n- Update apps.json for Light Mail v1.6 (latest) [skip ci] (`be457f4`)\n\n**Full Changelog**: https://github.com/ruditimmermans/LightEmail-IOS/compare/e0d5211...d743fb2",
+          "date": "2026-12-28T17:58:55Z",
+          "localizedDescription": "Light Mail v1.8 (build 1) — latest automated build from `main` (commit `6fb7a19`).\n\n### Changes\n- Automatically reconnect when mail server drops connection and bump version to 1.8 (`abea07e`)\n- Update apps.json for Light Mail v1.7 (latest) [skip ci] (`431d382`)\n\n**Full Changelog**: https://github.com/ruditimmermans/LightEmail-IOS/compare/d743fb2...6fb7a19",
           "downloadURL": "https://github.com/ruditimmermans/LightEmail-IOS/releases/download/latest/LightMail.ipa",
-          "size": 1677511,
-          "sha256": "2cf379bfad4b0143a7d082f85be54af54d8f509f5ee7b10fe8bf710da85eddb4",
+          "size": 1703337,
+          "sha256": "3b11b40b0f676d254a7c4636c9e0827ac73292bbca90d89b8e52e18256bab808",
           "minOSVersion": "17.0"
         }
       ],

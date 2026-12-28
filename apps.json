@@ -23,13 +23,13 @@
       "screenshotURLs": [],
       "versions": [
         {
-          "version": "1.4",
+          "version": "1.5",
           "buildVersion": "1",
-          "date": "2026-12-28T08:21:30Z",
-          "localizedDescription": "Latest automated build from `main` (commit `3b89654`).\n\n### Changes\n- Add AltStore/BariStore source (apps.json) and bump version to 1.4 (`b82d9b4`)\n\n**Full Changelog**: https://github.com/ruditimmermans/LightEmail-IOS/compare/2d1ed5c...3b89654",
+          "date": "2026-12-28T09:19:20Z",
+          "localizedDescription": "Latest automated build from `main` (commit `994d32e`).\n\n### Changes\n- Bump version to 1.5 (`296d1b4`)\n- Add option to use a photo signature (`200f5a7`)\n- Update apps.json for Light Mail (latest) [skip ci] (`d22408e`)\n\n**Full Changelog**: https://github.com/ruditimmermans/LightEmail-IOS/compare/3b89654...994d32e",
           "downloadURL": "https://github.com/ruditimmermans/LightEmail-IOS/releases/download/latest/LightMail.ipa",
-          "size": 1492512,
-          "sha256": "96109a4ba1f4db6dec233f575869bd1419f770760cc95246bc0b851d8d9be08b",
+          "size": 1525907,
+          "sha256": "5258587f277e129bc189a50c5755aad7e3c14b9215326a1f5df4e41f13b9488a",
           "minOSVersion": "17.0"
         }
       ],

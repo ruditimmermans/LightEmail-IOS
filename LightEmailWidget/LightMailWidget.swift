@@ -153,7 +153,7 @@ private struct LightMailWidgetView: View {
         case .systemMedium:
             listView(maxRows: 3, showAccountEmail: false, showFooter: false)
                 .widgetURL(WidgetDeepLink.inbox.url)
-        case .systemLarge:
+        case .systemLarge, .systemExtraLarge:
             listView(maxRows: 6, showAccountEmail: true, showFooter: true)
                 .widgetURL(WidgetDeepLink.inbox.url)
         case .accessoryCircular:

@@ -499,30 +499,4 @@ struct EmailDetailView: View {
         draft.quotedMarker = forwardMarker
         path.append(.compose(draft))
     }
-
-    private func consumePendingWidgetAction() {
-        guard let action = service.pendingWidgetAction else { return }
-        service.pendingWidgetAction = nil
-        showMenu = false
-        switch action {
-        case .inbox:
-            path.removeAll()
-            let inbox = ImapFolders.inbox(in: service.folders)
-            if service.currentFolder != inbox {
-                service.selectFolder(inbox)
-            }
-        case .compose:
-            let draft = ComposeDraft(body: signatureBlock(settings.signature))
-            path.append(.compose(draft))
-        case .email(let uid):
-            let inbox = ImapFolders.inbox(in: service.folders)
-            if service.currentFolder != inbox {
-                service.selectFolder(inbox)
-            }
-            path.removeAll()
-            if let message = service.inboxEmail(uid: uid) {
-                path.append(.email(message))
-            }
-        }
-    }
 }

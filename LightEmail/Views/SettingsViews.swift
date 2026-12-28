@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import PhotosUI
 import UniformTypeIdentifiers
 import LocalAuthentication
 
@@ -151,6 +152,8 @@ struct SettingsView: View {
     @State private var showImporter = false
     @State private var message: String?
     @State private var confirmRemove = false
+    @State private var selectedSignaturePhoto: PhotosPickerItem?
+    @State private var loadingSignaturePhoto = false
 
     var body: some View {
         Form {
@@ -181,6 +184,50 @@ struct SettingsView: View {
             }
             Section("Email Signature") {
                 TextEditor(text: $settings.signature).frame(minHeight: 90)
+                Toggle("Use photo signature", isOn: $settings.usePhotoSignature)
+                if settings.usePhotoSignature {
+                    if let preview = settings.signaturePreviewImage {
+                        let naturalWidth = CGFloat(settings.signatureImage?.pixelWidth ?? Int(settings.signaturePhotoWidth))
+                        let previewWidth = min(CGFloat(settings.signaturePhotoWidth), max(naturalWidth, 40))
+                        VStack(alignment: .leading, spacing: 8) {
+                            Image(uiImage: preview)
+                                .resizable()
+                                .scaledToFit()
+                                .frame(maxWidth: previewWidth, maxHeight: 160, alignment: .leading)
+                                .clipShape(RoundedRectangle(cornerRadius: 6))
+                            VStack(alignment: .leading) {
+                                Text("Photo Signature Size: \(Int(settings.signaturePhotoWidth)) px")
+                                Slider(value: $settings.signaturePhotoWidth, in: 80...400, step: 10)
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                    if loadingSignaturePhoto {
+                        HStack(spacing: 8) {
+                            ProgressView()
+                            Text("Loading photo…")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    PhotosPicker(
+                        selection: $selectedSignaturePhoto,
+                        matching: .images,
+                        preferredItemEncoding: .compatible
+                    ) {
+                        if settings.signatureImage == nil {
+                            Label("Choose Signature Photo", systemImage: "photo")
+                        } else {
+                            Label("Change Signature Photo", systemImage: "photo")
+                        }
+                    }
+                    if settings.signatureImage != nil {
+                        Button("Remove Signature Photo", role: .destructive) {
+                            settings.clearSignatureImage()
+                        }
+                    }
+                    Text("Sent as an inline image at the end of your signature. Emails with a photo signature are sent in HTML format with a plain-text fallback.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
             }
             Section("Security") {
                 Toggle("Require Face ID / passcode", isOn: Binding(
@@ -276,6 +323,13 @@ struct SettingsView: View {
         .navigationTitle("Settings")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { service.refreshBackgroundRefreshStatus() }
+        .onChange(of: selectedSignaturePhoto) { _, item in
+            guard let item else { return }
+            selectedSignaturePhoto = nil
+            Task {
+                await loadSignaturePhoto(item)
+            }
+        }
         .fileExporter(isPresented: $showExporter, document: exportDoc, contentType: .json,
                       defaultFilename: "LightEmail-backup") { result in
             message = (try? result.get()) != nil ? String(localized: "Backup successful") : String(localized: "Backup failed")
@@ -344,6 +398,24 @@ extension SettingsView {
         case .success: return String(localized: "succeeded")
         case .failed: return String(localized: "failed")
         case .expired: return String(localized: "timed out")
+        }
+    }
+
+    @MainActor
+    fileprivate func loadSignaturePhoto(_ item: PhotosPickerItem) async {
+        loadingSignaturePhoto = true
+        defer { loadingSignaturePhoto = false }
+        guard let rawData = try? await item.loadTransferable(type: Data.self), !rawData.isEmpty else {
+            message = String(localized: "Could not load the selected photo.")
+            return
+        }
+        let prepared = await Task.detached(priority: .userInitiated) {
+            SignatureImageProcessor.prepare(from: rawData)
+        }.value
+        if let prepared {
+            settings.setSignatureImage(prepared)
+        } else {
+            message = String(localized: "Could not load the selected photo.")
         }
     }
 

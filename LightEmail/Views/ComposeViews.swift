@@ -105,6 +105,7 @@ struct ComposeView: View {
     @State private var attachments: [OutgoingAttachment] = []
     @State private var selectedPhotos: [PhotosPickerItem] = []
     @State private var loadingPhotoCount = 0
+    @State private var includePhotoSignature = true
     @State private var showCc = false
     @State private var sending = false
     @State private var showImporter = false
@@ -211,6 +212,22 @@ struct ComposeView: View {
                 TextEditor(text: $draft.body)
                     .font(.system(size: settings.textSize))
                     .frame(minHeight: 260)
+            }
+            if settings.activeSignatureImage != nil {
+                Section("Photo Signature") {
+                    Toggle(isOn: $includePhotoSignature) {
+                        HStack(spacing: 12) {
+                            if let preview = settings.signaturePreviewImage {
+                                Image(uiImage: preview)
+                                    .resizable()
+                                    .scaledToFit()
+                                    .frame(maxWidth: 96, maxHeight: 48)
+                                    .clipShape(RoundedRectangle(cornerRadius: 4))
+                            }
+                            Text("Include photo signature")
+                        }
+                    }
+                }
             }
             Section("Attachments") {
                 ForEach(attachments) { att in
@@ -378,9 +395,12 @@ struct ComposeView: View {
 
     private func send() {
         sending = true
+        let inlineSignature = includePhotoSignature ? settings.inlineSignatureImage() : nil
         Task {
             let ok = await service.send(to: draft.to, cc: draft.cc, bcc: draft.bcc, subject: draft.subject,
-                                        body: draft.body, attachments: attachments)
+                                        body: draft.body, attachments: attachments,
+                                        inlineSignature: inlineSignature,
+                                        quotedMarker: draft.quotedMarker)
             sending = false
             if ok { path.removeLast() }
         }

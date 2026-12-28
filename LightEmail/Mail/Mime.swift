@@ -426,7 +426,9 @@ enum MimeExtractor {
 
 enum MimeBuilder {
     static func build(from: String, fromName: String, to: [String], cc: [String], subject: String,
-                      body: String, attachments: [OutgoingAttachment]) -> Data {
+                      body: String, attachments: [OutgoingAttachment],
+                      inlineSignature: InlineImage? = nil,
+                      quotedMarker: String? = nil) -> Data {
         let fromHeader = fromName.isEmpty ? "<\(from)>" : "\(MimeText.encodeHeader(fromName)) <\(from)>"
         let domain = from.split(separator: "@").last.map(String.init) ?? "localhost"
         var head = "From: \(fromHeader)\r\n"
@@ -443,6 +445,50 @@ enum MimeBuilder {
         let bodyPart = "Content-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n" + b64(Data(body.utf8))
 
         var out = Data()
+        if let sig = inlineSignature {
+            let altBoundary = "LightEmail-Alt-\(UUID().uuidString)"
+            let relBoundary = "LightEmail-Rel-\(UUID().uuidString)"
+            let html = buildHtmlBody(plainBody: body, inlineSignature: sig, quotedMarker: quotedMarker)
+            let htmlPart = "Content-Type: text/html; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n" + b64(Data(html.utf8))
+
+            let sigName = MimeText.encodeHeader(sig.fileName).replacingOccurrences(of: "\"", with: "")
+            var inlinePart = "Content-Type: \(sig.mimeType); name=\"\(sigName)\"\r\n"
+            inlinePart += "Content-Disposition: inline; filename=\"\(sigName)\"\r\n"
+            inlinePart += "Content-ID: <\(sig.contentId)>\r\n"
+            inlinePart += "Content-Transfer-Encoding: base64\r\n\r\n" + b64(sig.data)
+
+            var relatedPart = "Content-Type: multipart/related; type=\"text/html\"; boundary=\"\(relBoundary)\"\r\n\r\n"
+            relatedPart += "--\(relBoundary)\r\n\(htmlPart)\r\n"
+            relatedPart += "--\(relBoundary)\r\n\(inlinePart)\r\n"
+            relatedPart += "--\(relBoundary)--\r\n"
+
+            var altBody = "--\(altBoundary)\r\n\(bodyPart)\r\n"
+            altBody += "--\(altBoundary)\r\n\(relatedPart)\r\n"
+            altBody += "--\(altBoundary)--\r\n"
+
+            if attachments.isEmpty {
+                head += "Content-Type: multipart/alternative; boundary=\"\(altBoundary)\"\r\n\r\n"
+                out.append(Data(head.utf8))
+                out.append(Data(altBody.utf8))
+                return out
+            }
+
+            let mixBoundary = "LightEmail-\(UUID().uuidString)"
+            head += "Content-Type: multipart/mixed; boundary=\"\(mixBoundary)\"\r\n\r\n"
+            out.append(Data(head.utf8))
+            out.append(Data("--\(mixBoundary)\r\nContent-Type: multipart/alternative; boundary=\"\(altBoundary)\"\r\n\r\n\(altBody)".utf8))
+            for a in attachments {
+                let name = MimeText.encodeHeader(a.fileName).replacingOccurrences(of: "\"", with: "")
+                var section = "\r\n--\(mixBoundary)\r\n"
+                section += "Content-Type: \(a.mimeType); name=\"\(name)\"\r\n"
+                section += "Content-Disposition: attachment; filename=\"\(name)\"\r\n"
+                section += "Content-Transfer-Encoding: base64\r\n\r\n" + b64(a.data)
+                out.append(Data(section.utf8))
+            }
+            out.append(Data("\r\n--\(mixBoundary)--\r\n".utf8))
+            return out
+        }
+
         if attachments.isEmpty {
             out.append(Data((head + bodyPart).utf8))
             return out
@@ -461,5 +507,46 @@ enum MimeBuilder {
         }
         out.append(Data("\r\n--\(boundary)--\r\n".utf8))
         return out
+    }
+
+    static func escapeHtml(_ text: String) -> String {
+        text
+            .replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+            .replacingOccurrences(of: "\"", with: "&quot;")
+    }
+
+    private static func plainTextToHtml(_ text: String) -> String {
+        let normalized = text
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        return escapeHtml(normalized).replacingOccurrences(of: "\n", with: "<br>\n")
+    }
+
+    static func buildHtmlBody(plainBody: String, inlineSignature: InlineImage, quotedMarker: String? = nil) -> String {
+        let alt = escapeHtml(inlineSignature.altText)
+        let widthAttr: String
+        let widthStyle: String
+        if let w = inlineSignature.displayWidth, w > 0 {
+            widthAttr = " width=\"\(w)\""
+            widthStyle = "width:\(w)px;max-width:100%;height:auto;display:block;"
+        } else {
+            widthAttr = ""
+            widthStyle = "max-width:100%;height:auto;display:block;"
+        }
+        let imgBlock = "<div style=\"margin-top:12px;\"><img src=\"cid:\(inlineSignature.contentId)\" alt=\"\(alt)\"\(widthAttr) style=\"\(widthStyle)\"></div>"
+
+        let bodyHtml: String
+        if let marker = quotedMarker, !marker.isEmpty, let range = plainBody.range(of: marker) {
+            let before = String(plainBody[..<range.lowerBound])
+            let after = String(plainBody[range.lowerBound...])
+            let trimmedAfter = after.hasPrefix("\n") ? String(after.dropFirst()) : after
+            bodyHtml = plainTextToHtml(before) + imgBlock + plainTextToHtml(trimmedAfter)
+        } else {
+            bodyHtml = plainTextToHtml(plainBody) + imgBlock
+        }
+
+        return "<!DOCTYPE html><html><head><meta charset=\"UTF-8\"></head><body style=\"font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:15px;line-height:1.4;\">\(bodyHtml)</body></html>"
     }
 }

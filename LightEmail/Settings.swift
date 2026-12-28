@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 enum ThemeMode: String, CaseIterable, Identifiable {
     case system, light, dark
@@ -31,6 +32,10 @@ final class AppSettings: ObservableObject {
     @Published var textSize: Double { didSet { defaults.set(textSize, forKey: "textSize") } }
     @Published var headerTextSize: Double { didSet { defaults.set(headerTextSize, forKey: "headerTextSize") } }
     @Published var signature: String { didSet { defaults.set(signature, forKey: "signature") } }
+    @Published var usePhotoSignature: Bool { didSet { defaults.set(usePhotoSignature, forKey: "usePhotoSignature") } }
+    @Published var signaturePhotoWidth: Double { didSet { defaults.set(signaturePhotoWidth, forKey: "signaturePhotoWidth") } }
+    @Published private(set) var signatureImage: SignatureImage?
+    @Published private(set) var signaturePreviewImage: UIImage?
     @Published var requireLock: Bool { didSet { defaults.set(requireLock, forKey: "requireLock") } }
     @Published var enableNotifications: Bool { didSet { defaults.set(enableNotifications, forKey: "enableNotifications") } }
     @Published var backgroundKeepAlive: Bool { didSet { defaults.set(backgroundKeepAlive, forKey: "backgroundKeepAlive") } }
@@ -70,6 +75,11 @@ final class AppSettings: ObservableObject {
         textSize = d.object(forKey: "textSize") as? Double ?? 16
         headerTextSize = d.object(forKey: "headerTextSize") as? Double ?? 18
         signature = d.string(forKey: "signature") ?? ""
+        usePhotoSignature = d.bool(forKey: "usePhotoSignature")
+        signaturePhotoWidth = d.object(forKey: "signaturePhotoWidth") as? Double ?? 200
+        let loadedSignatureImage = LocalStore.load(SignatureImage.self, name: Self.signatureImageFileName)
+        signatureImage = loadedSignatureImage
+        signaturePreviewImage = loadedSignatureImage.flatMap { UIImage(data: $0.data) }
         enableNotifications = d.object(forKey: "enableNotifications") as? Bool ?? true
         backgroundKeepAlive = d.object(forKey: "backgroundKeepAlive") as? Bool ?? true
         notifyOnForceClose = d.bool(forKey: "notifyOnForceClose")
@@ -85,6 +95,40 @@ final class AppSettings: ObservableObject {
         if let data = try? JSONEncoder().encode(account) { defaults.set(data, forKey: key) }
     }
 
+    private static let signatureImageFileName = "signature-image.json"
+
+    var activeSignatureImage: SignatureImage? {
+        usePhotoSignature ? signatureImage : nil
+    }
+
+    func setSignatureImage(_ image: SignatureImage?) {
+        signatureImage = image
+        signaturePreviewImage = image.flatMap { UIImage(data: $0.data) }
+        if let image {
+            LocalStore.save(image, name: Self.signatureImageFileName)
+        } else {
+            LocalStore.remove(name: Self.signatureImageFileName)
+        }
+    }
+
+    func clearSignatureImage() {
+        setSignatureImage(nil)
+    }
+
+    func inlineSignatureImage() -> InlineImage? {
+        guard let img = activeSignatureImage else { return nil }
+        let targetWidth = max(40, Int(signaturePhotoWidth.rounded()))
+        let displayWidth = img.pixelWidth > 0 ? min(targetWidth, img.pixelWidth) : targetWidth
+        return InlineImage(
+            contentId: "signature-\(UUID().uuidString)@lightemail",
+            fileName: img.fileName,
+            mimeType: img.mimeType,
+            data: img.data,
+            displayWidth: displayWidth,
+            altText: "Signature"
+        )
+    }
+
     var isConfigured: Bool { account.isConfigured && !password.isEmpty }
 
     // MARK: Backup (password is intentionally never exported)
@@ -97,12 +141,17 @@ final class AppSettings: ObservableObject {
         var textSize: Double
         var headerTextSize: Double
         var signature: String
+        var usePhotoSignature: Bool?
+        var signaturePhotoWidth: Double?
+        var signatureImage: SignatureImage?
         var contacts: [Contact]
     }
 
     func makeBackup(contacts: [Contact]) -> Backup {
         Backup(account: account, themeMode: themeMode.rawValue, blackMode: blackMode, useColorMode: useColorMode,
-               textSize: textSize, headerTextSize: headerTextSize, signature: signature, contacts: contacts)
+               textSize: textSize, headerTextSize: headerTextSize, signature: signature,
+               usePhotoSignature: usePhotoSignature, signaturePhotoWidth: signaturePhotoWidth,
+               signatureImage: signatureImage, contacts: contacts)
     }
 
     func apply(_ b: Backup) {
@@ -113,6 +162,60 @@ final class AppSettings: ObservableObject {
         textSize = b.textSize
         headerTextSize = b.headerTextSize
         signature = b.signature
+        usePhotoSignature = b.usePhotoSignature ?? false
+        signaturePhotoWidth = b.signaturePhotoWidth ?? 200
+        setSignatureImage(b.signatureImage)
+    }
+}
+
+enum SignatureImageProcessor {
+    static func prepare(from rawData: Data, maxDimension: CGFloat = 800) -> SignatureImage? {
+        guard let image = UIImage(data: rawData) else { return nil }
+        let pixelWidth = image.size.width * image.scale
+        let pixelHeight = image.size.height * image.scale
+        guard pixelWidth > 0, pixelHeight > 0 else { return nil }
+
+        let longest = max(pixelWidth, pixelHeight)
+        let factor = longest > maxDimension ? maxDimension / longest : 1.0
+        let targetWidth = max(1, Int((pixelWidth * factor).rounded()))
+        let targetHeight = max(1, Int((pixelHeight * factor).rounded()))
+        let targetSize = CGSize(width: targetWidth, height: targetHeight)
+
+        let hasAlpha: Bool = {
+            guard let alphaInfo = image.cgImage?.alphaInfo else { return false }
+            switch alphaInfo {
+            case .first, .last, .premultipliedFirst, .premultipliedLast, .alphaOnly:
+                return true
+            default:
+                return false
+            }
+        }()
+
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1.0
+        format.opaque = !hasAlpha
+        let renderer = UIGraphicsImageRenderer(size: targetSize, format: format)
+        let rendered = renderer.image { _ in
+            image.draw(in: CGRect(origin: .zero, size: targetSize))
+        }
+
+        if hasAlpha, let png = rendered.pngData() {
+            return SignatureImage(
+                fileName: "signature.png",
+                mimeType: "image/png",
+                data: png,
+                pixelWidth: targetWidth,
+                pixelHeight: targetHeight
+            )
+        }
+        guard let jpeg = rendered.jpegData(compressionQuality: 0.85) else { return nil }
+        return SignatureImage(
+            fileName: "signature.jpg",
+            mimeType: "image/jpeg",
+            data: jpeg,
+            pixelWidth: targetWidth,
+            pixelHeight: targetHeight
+        )
     }
 }
 

@@ -69,9 +69,24 @@ jobs:
 
       - name: Package IPA
         run: |
+          set -euo pipefail
           mkdir Payload
           cp -R build/Build/Products/Release-iphoneos/LightMail.app Payload/
           test -d Payload/LightMail.app/PlugIns/LightMailWidget.appex
+          test -f LightEmailWidget/LightEmailWidget.entitlements
+          test -f LightEmail/LightEmail.entitlements
+          # Ad-hoc sign with entitlements so sideload resigners (BariStore, AltStore, SideStore)
+          # can read com.apple.security.application-groups from LC_CODE_SIGNATURE.
+          codesign --force --sign - \
+            --entitlements LightEmailWidget/LightEmailWidget.entitlements \
+            Payload/LightMail.app/PlugIns/LightMailWidget.appex
+          codesign --force --sign - \
+            --entitlements LightEmail/LightEmail.entitlements \
+            Payload/LightMail.app
+          widget_entitlements=$(codesign -d --entitlements - --xml Payload/LightMail.app/PlugIns/LightMailWidget.appex)
+          app_entitlements=$(codesign -d --entitlements - --xml Payload/LightMail.app)
+          grep -q "group.com.light.lightemail" <<< "$widget_entitlements"
+          grep -q "group.com.light.lightemail" <<< "$app_entitlements"
           zip -qry LightMail.ipa Payload
 
       - uses: actions/upload-artifact@v7

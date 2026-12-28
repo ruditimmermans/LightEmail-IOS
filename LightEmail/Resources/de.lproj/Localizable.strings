@@ -159,3 +159,5 @@
 "Loading photo…" = "Foto wird geladen…";
 "Could not load the selected photo." = "Das ausgewählte Foto konnte nicht geladen werden.";
 "Sent as an inline image at the end of your signature. Emails with a photo signature are sent in HTML format with a plain-text fallback." = "Wird als eingebettetes Bild am Ende deiner Signatur gesendet. E-Mails mit Foto-Signatur werden im HTML-Format mit Nur-Text-Fallback gesendet.";
+"Show email previews in widget" = "E-Mail-Vorschauen im Widget anzeigen";
+"When turned off, Home Screen and Lock Screen widgets only display your unread count." = "Wenn deaktiviert, zeigen Widgets auf dem Home- und Sperrbildschirm nur die Anzahl ungelesener Nachrichten an.";

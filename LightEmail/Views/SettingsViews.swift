@@ -238,6 +238,9 @@ struct SettingsView: View {
                     }))
                 Text("When turned off, the app opens without asking for Face ID or your passcode.")
                     .font(.footnote).foregroundStyle(.secondary)
+                Toggle("Show email previews in widget", isOn: $settings.showWidgetPreviews)
+                Text("When turned off, Home Screen and Lock Screen widgets only display your unread count.")
+                    .font(.footnote).foregroundStyle(.secondary)
             }
             Section("Notifications") {
                 Toggle("New email notifications", isOn: $settings.enableNotifications)

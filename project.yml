@@ -6,7 +6,7 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.9"
-    MARKETING_VERSION: "1.5"
+    MARKETING_VERSION: "1.6"
     CURRENT_PROJECT_VERSION: "1"
     CODE_SIGN_IDENTITY: "-"
     CODE_SIGNING_REQUIRED: "NO"
@@ -24,14 +24,23 @@ targets:
     platform: iOS
     sources:
       - LightEmail
+    dependencies:
+      - target: LightEmailWidget
+        embed: true
+      - sdk: WidgetKit.framework
     info:
       path: LightEmail/Info.plist
       properties:
         CFBundleDisplayName: Light Mail
+        ALTAppGroups:
+          - group.com.light.lightemail
         CFBundleURLTypes:
           - CFBundleURLName: com.light.lightemail.mailto
             CFBundleURLSchemes:
               - mailto
+          - CFBundleURLName: com.light.lightemail.app
+            CFBundleURLSchemes:
+              - lightmail
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
@@ -51,6 +60,8 @@ targets:
       path: LightEmail/LightEmail.entitlements
       properties:
         com.apple.developer.mail-client: true
+        com.apple.security.application-groups:
+          - group.com.light.lightemail
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.light.lightemail
@@ -70,6 +81,45 @@ targets:
     scheme:
       testTargets:
         - LightEmailTests
+  LightEmailWidget:
+    type: app-extension
+    platform: iOS
+    sources:
+      - LightEmailWidget
+      - LightEmail/WidgetShared.swift
+    dependencies:
+      - sdk: WidgetKit.framework
+      - sdk: SwiftUI.framework
+    info:
+      path: LightEmailWidget/Info.plist
+      properties:
+        CFBundleDisplayName: Light Mail
+        ALTAppGroups:
+          - group.com.light.lightemail
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    entitlements:
+      path: LightEmailWidget/LightEmailWidget.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.com.light.lightemail
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.light.lightemail.widget
+        PRODUCT_NAME: LightMailWidget
+        GENERATE_INFOPLIST_FILE: YES
+        SKIP_INSTALL: YES
+        APPLICATION_EXTENSION_API_ONLY: YES
+        CODE_SIGN_IDENTITY: "-"
+        CODE_SIGNING_REQUIRED: "NO"
+      configs:
+        Debug:
+          SWIFT_OPTIMIZATION_LEVEL: "-Onone"
+          GCC_OPTIMIZATION_LEVEL: "0"
+          ENABLE_PREVIEWS: YES
+        Release:
+          SWIFT_OPTIMIZATION_LEVEL: "-O"
+          ENABLE_PREVIEWS: NO
   LightEmailTests:
     type: bundle.unit-test
     platform: iOS
@@ -79,6 +129,9 @@ targets:
       - LightEmail/Models.swift
       - LightEmail/Mail/ImapClient.swift
       - LightEmail/Mail/MailConnection.swift
+      - LightEmail/WidgetShared.swift
+    dependencies:
+      - sdk: WidgetKit.framework
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES

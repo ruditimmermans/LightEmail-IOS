@@ -20,7 +20,8 @@ LightEmail is primarily made for personal use; I only want to share the tool wit
 * Battery friendly, low data usage (only headers are synced; bodies are fetched on open)
 * Folder management (list, move, delete, empty trash)
 * Reply, reply all, forward, Cc/Bcc, attachments (send and view), calendar invitations (opened in iOS preview)
-* Signatures
+* Signatures (text and optional photo signature)
+* Home Screen and Lock Screen widgets (small, medium, large, circular, rectangular, inline) with optional preview hiding
 * Search and "unread only" filter
 * Themes: system/light/dark, optional true-black mode, optional Posteo-green accent, adjustable text sizes
 * Settings and address book backup/restore (JSON, never contains the password)

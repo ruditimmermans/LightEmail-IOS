@@ -52,6 +52,7 @@ final class MailService: ObservableObject {
     @Published private(set) var isRefreshingFolders = false
     @Published var errorMessage: String?
     @Published var pendingMailto: MailtoDraft?
+    @Published var pendingWidgetAction: WidgetDeepLink?
     @Published var contacts: [Contact] = []
     @Published private(set) var systemContacts: [Contact] = []
     @Published private(set) var contactsAuthorizationStatus: CNAuthorizationStatus = CNContactStore.authorizationStatus(for: .contacts)
@@ -82,6 +83,7 @@ final class MailService: ObservableObject {
     private let backgroundTaskGuard = BackgroundTaskGuard()
     private var backgroundSyncTask: Task<Void, Never>?
     private var contactsChangeObserver: NSObjectProtocol?
+    private var lastWidgetSnapshot: WidgetSnapshot?
 
     private init() {
         cache = LocalStore.load([String: [EmailMessage]].self, name: "emails.json") ?? [:]
@@ -89,7 +91,14 @@ final class MailService: ObservableObject {
         folderAttributes = LocalStore.load([String: [String]].self, name: "folderAttributes.json") ?? [:]
         contacts = LocalStore.load([Contact].self, name: "contacts.json") ?? []
         emails = cache[currentFolder] ?? []
+        lastWidgetSnapshot = WidgetStore.load()
         reloadBackgroundRefreshDiagnostics()
+        settings.onWidgetPreferencesChanged = { [weak self] in
+            Task { @MainActor in
+                self?.syncWidgetSnapshot()
+            }
+        }
+        syncWidgetSnapshot()
         contactsChangeObserver = NotificationCenter.default.addObserver(
             forName: .CNContactStoreDidChange,
             object: nil,
@@ -105,8 +114,54 @@ final class MailService: ObservableObject {
     var account: Account { settings.account }
 
     func handleIncomingURL(_ url: URL) {
-        guard let draft = MailtoDraft(url: url) else { return }
-        pendingMailto = draft
+        if let draft = MailtoDraft(url: url) {
+            pendingMailto = draft
+            return
+        }
+        if let widgetAction = WidgetDeepLink(url: url) {
+            pendingWidgetAction = widgetAction
+        }
+    }
+
+    func inboxEmail(uid: Int) -> EmailMessage? {
+        let inbox = ImapFolders.inbox(in: folders)
+        return cache[inbox]?.first(where: { $0.uid == uid })
+    }
+
+    private func isInboxFolder(_ folder: String) -> Bool {
+        folder == ImapFolders.inbox(in: folders) || folder.uppercased() == "INBOX"
+    }
+
+    func syncWidgetSnapshot(forceReload: Bool = false) {
+        let inboxName = ImapFolders.inbox(in: folders)
+        let inboxInfo = folders.first(where: { $0.name == inboxName })
+        let inboxEmails = cache[inboxName] ?? []
+        let summaries = inboxEmails.prefix(WidgetSnapshot.maxMessages).map { message in
+            WidgetEmailSummary(
+                uid: message.uid,
+                folder: message.folder,
+                senderName: MimeText.displayName(message.sender),
+                subject: message.subject,
+                date: message.date,
+                isRead: message.isRead,
+                hasAttachments: message.hasAttachments
+            )
+        }
+        let snapshot = WidgetSnapshot.make(
+            isConfigured: settings.isConfigured,
+            accountEmail: settings.account.email,
+            unreadCount: inboxUnreadCount(),
+            totalCount: inboxInfo?.messageCount ?? inboxEmails.count,
+            messages: Array(summaries),
+            useColorMode: settings.useColorMode,
+            blackMode: settings.blackMode,
+            showPreviews: settings.showWidgetPreviews
+        )
+        let changed = lastWidgetSnapshot.map { !$0.contentMatches(snapshot) } ?? true
+        guard changed || forceReload else { return }
+        lastWidgetSnapshot = snapshot
+        WidgetStore.save(snapshot)
+        WidgetStore.reloadTimelines()
     }
 
     private func connectionInfo() throws -> (Account, String) {
@@ -160,6 +215,7 @@ final class MailService: ObservableObject {
         backgroundRefreshLastSubmitError = nil
         currentFolder = "INBOX"
         updateAppBadge()
+        syncWidgetSnapshot(forceReload: true)
     }
 
     /// Verifies credentials by logging in and listing folders.
@@ -214,6 +270,7 @@ final class MailService: ObservableObject {
                 LocalStore.save(self.folders, name: "folders.json")
                 LocalStore.save(self.folderAttributes, name: "folderAttributes.json")
                 self.updateAppBadge()
+                self.syncWidgetSnapshot()
             } catch {
                 if self.folderRefreshGeneration == generation, !Task.isCancelled, self.folderRefreshShouldShowErrors {
                     self.errorMessage = error.localizedDescription
@@ -305,8 +362,9 @@ final class MailService: ObservableObject {
             updateFolderCounts(folder: folder, messageCount: folderStatus.messages, unreadCount: folderStatus.unseen)
         }
         if folder == currentFolder { emails = cache[folder] ?? [] }
-        if folder == ImapFolders.inbox(in: folders) || folder.uppercased() == "INBOX" {
+        if isInboxFolder(folder) {
             updateAppBadge()
+            syncWidgetSnapshot()
         }
         return SyncFolderResult(fresh: fresh, uidValidity: uidValidity)
     }
@@ -411,6 +469,7 @@ final class MailService: ObservableObject {
         cache[message.folder] = list
         persistCache()
         if message.folder == currentFolder { emails = list }
+        if isInboxFolder(message.folder) { syncWidgetSnapshot() }
     }
 
     func setRead(_ email: EmailMessage, _ read: Bool) {
@@ -437,6 +496,7 @@ final class MailService: ObservableObject {
         cache[email.folder]?.removeAll { $0.uid == email.uid }
         persistCache()
         if email.folder == currentFolder { emails = cache[email.folder] ?? [] }
+        if isInboxFolder(email.folder) { syncWidgetSnapshot() }
     }
 
     func delete(_ email: EmailMessage) async {
@@ -883,8 +943,9 @@ final class MailService: ObservableObject {
             folders[i].unreadCount = max(0, folders[i].unreadCount + delta)
             LocalStore.save(folders, name: "folders.json")
         }
-        if folder == ImapFolders.inbox(in: folders) || folder.uppercased() == "INBOX" {
+        if isInboxFolder(folder) {
             updateAppBadge()
+            syncWidgetSnapshot()
         }
     }
 

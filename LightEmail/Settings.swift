@@ -25,10 +25,12 @@ final class AppSettings: ObservableObject {
     static let postGreen = Color(red: 0x75 / 255, green: 0xB1 / 255, blue: 0x28 / 255)
     private let defaults = UserDefaults.standard
 
-    @Published var account: Account { didSet { save(account, key: "account") } }
+    var onWidgetPreferencesChanged: (() -> Void)?
+
+    @Published var account: Account { didSet { save(account, key: "account"); onWidgetPreferencesChanged?() } }
     @Published var themeMode: ThemeMode { didSet { defaults.set(themeMode.rawValue, forKey: "themeMode") } }
-    @Published var blackMode: Bool { didSet { defaults.set(blackMode, forKey: "blackMode") } }
-    @Published var useColorMode: Bool { didSet { defaults.set(useColorMode, forKey: "useColorMode") } }
+    @Published var blackMode: Bool { didSet { defaults.set(blackMode, forKey: "blackMode"); onWidgetPreferencesChanged?() } }
+    @Published var useColorMode: Bool { didSet { defaults.set(useColorMode, forKey: "useColorMode"); onWidgetPreferencesChanged?() } }
     @Published var textSize: Double { didSet { defaults.set(textSize, forKey: "textSize") } }
     @Published var headerTextSize: Double { didSet { defaults.set(headerTextSize, forKey: "headerTextSize") } }
     @Published var signature: String { didSet { defaults.set(signature, forKey: "signature") } }
@@ -37,6 +39,7 @@ final class AppSettings: ObservableObject {
     @Published private(set) var signatureImage: SignatureImage?
     @Published private(set) var signaturePreviewImage: UIImage?
     @Published var requireLock: Bool { didSet { defaults.set(requireLock, forKey: "requireLock") } }
+    @Published var showWidgetPreviews: Bool { didSet { defaults.set(showWidgetPreviews, forKey: "showWidgetPreviews"); onWidgetPreferencesChanged?() } }
     @Published var enableNotifications: Bool { didSet { defaults.set(enableNotifications, forKey: "enableNotifications") } }
     @Published var backgroundKeepAlive: Bool { didSet { defaults.set(backgroundKeepAlive, forKey: "backgroundKeepAlive") } }
     @Published var notifyOnForceClose: Bool { didSet { defaults.set(notifyOnForceClose, forKey: "notifyOnForceClose") } }
@@ -84,6 +87,7 @@ final class AppSettings: ObservableObject {
         backgroundKeepAlive = d.object(forKey: "backgroundKeepAlive") as? Bool ?? true
         notifyOnForceClose = d.bool(forKey: "notifyOnForceClose")
         requireLock = d.object(forKey: "requireLock") as? Bool ?? true
+        showWidgetPreviews = d.object(forKey: "showWidgetPreviews") as? Bool ?? true
         Keychain.ensureAccessibleAfterFirstUnlock("password")
         let pass = Keychain.get("password")
         if !pass.isEmpty {
@@ -144,6 +148,7 @@ final class AppSettings: ObservableObject {
         var usePhotoSignature: Bool?
         var signaturePhotoWidth: Double?
         var signatureImage: SignatureImage?
+        var showWidgetPreviews: Bool?
         var contacts: [Contact]
     }
 
@@ -151,7 +156,7 @@ final class AppSettings: ObservableObject {
         Backup(account: account, themeMode: themeMode.rawValue, blackMode: blackMode, useColorMode: useColorMode,
                textSize: textSize, headerTextSize: headerTextSize, signature: signature,
                usePhotoSignature: usePhotoSignature, signaturePhotoWidth: signaturePhotoWidth,
-               signatureImage: signatureImage, contacts: contacts)
+               signatureImage: signatureImage, showWidgetPreviews: showWidgetPreviews, contacts: contacts)
     }
 
     func apply(_ b: Backup) {
@@ -164,6 +169,7 @@ final class AppSettings: ObservableObject {
         signature = b.signature
         usePhotoSignature = b.usePhotoSignature ?? false
         signaturePhotoWidth = b.signaturePhotoWidth ?? 200
+        showWidgetPreviews = b.showWidgetPreviews ?? true
         setSignatureImage(b.signatureImage)
     }
 }

@@ -1,0 +1,46 @@
+{
+  "name": "Light Mail",
+  "identifier": "com.light.lightemail.source",
+  "sourceURL": "https://raw.githubusercontent.com/ruditimmermans/LightEmail-IOS/main/apps.json",
+  "subtitle": "Minimalistic and privacy-friendly email app for iOS",
+  "description": "Official source for Light Mail, a Free Software, minimalistic and privacy-friendly IMAP/SMTP email client for iOS.",
+  "iconURL": "https://raw.githubusercontent.com/ruditimmermans/LightEmail-IOS/main/LightEmail/Assets.xcassets/AppIcon.appiconset/AppIcon.png",
+  "website": "https://github.com/ruditimmermans/LightEmail-IOS",
+  "tintColor": "#007AFF",
+  "featuredApps": [
+    "com.light.lightemail"
+  ],
+  "apps": [
+    {
+      "name": "Light Mail",
+      "bundleIdentifier": "com.light.lightemail",
+      "developerName": "Rudi Timmermans",
+      "subtitle": "Minimalistic, privacy-friendly IMAP/SMTP email client",
+      "localizedDescription": "A Free Software, minimalistic and privacy-friendly IMAP/SMTP email app for iOS.\n\nFeatures:\n• Single IMAP/SMTP account (IMAP over TLS on port 993, SMTP over TLS or STARTTLS)\n• Local address book with optional import from iOS Contacts\n• Privacy-first HTML email viewer (scripts disabled, remote content blocked)\n• Low data usage and battery friendly (headers synced first, bodies fetched on open)\n• Folder management, search, unread filter, attachments, calendar invitations, and signatures\n• Face ID / Touch ID / passcode lock on launch and return from background\n• Password stored in the iOS Keychain; no ads, analytics, or tracking\n• Themes (system, light, dark, true-black, Posteo-green accent) and English, German, and Dutch translations",
+      "iconURL": "https://raw.githubusercontent.com/ruditimmermans/LightEmail-IOS/main/LightEmail/Assets.xcassets/AppIcon.appiconset/AppIcon.png",
+      "tintColor": "#007AFF",
+      "category": "utilities",
+      "screenshotURLs": [],
+      "versions": [
+        {
+          "version": "1.3",
+          "buildVersion": "1",
+          "date": "2026-12-28T08:03:45Z",
+          "localizedDescription": "Refresh IMAP folders automatically, harden LIST/STATUS parsing, and bump version to 1.3.",
+          "downloadURL": "https://github.com/ruditimmermans/LightEmail-IOS/releases/download/latest/LightMail.ipa",
+          "size": 1492513,
+          "sha256": "f45b34d943ea55abe9934cf909f10055a484a7e1433ef25e1ed702139b812b66",
+          "minOSVersion": "17.0"
+        }
+      ],
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {
+          "NSFaceIDUsageDescription": "Unlock Light Mail with Face ID.",
+          "NSContactsUsageDescription": "Retrieve email addresses from your contacts for composing emails and your address book."
+        }
+      }
+    }
+  ],
+  "news": []
+}

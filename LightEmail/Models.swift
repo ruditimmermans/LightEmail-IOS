@@ -95,6 +95,23 @@ struct OutgoingAttachment: Identifiable {
     var data: Data
 }
 
+struct SignatureImage: Codable, Equatable {
+    var fileName: String
+    var mimeType: String
+    var data: Data
+    var pixelWidth: Int
+    var pixelHeight: Int
+}
+
+struct InlineImage: Equatable {
+    var contentId: String
+    var fileName: String
+    var mimeType: String
+    var data: Data
+    var displayWidth: Int?
+    var altText: String = "Signature"
+}
+
 /// Parsed fields from an RFC 6068 `mailto:` URL.
 struct MailtoDraft: Equatable {
     var to: String = ""

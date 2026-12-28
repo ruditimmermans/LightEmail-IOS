@@ -16,6 +16,7 @@ struct ComposeDraft: Hashable {
     var subject = ""
     var body = ""
     var title: String = "New Email"
+    var quotedMarker: String? = nil
 }
 
 struct HomeView: View {
@@ -437,10 +438,11 @@ struct EmailDetailView: View {
         return "doc"
     }
 
-    private func quoted() -> String {
+    private func quoted() -> (marker: String, block: String) {
         let when = email.date?.formatted(date: .abbreviated, time: .shortened) ?? ""
+        let marker = "\n\nOn \(when), \(email.sender) wrote:\n"
         let body = email.text.split(separator: "\n", omittingEmptySubsequences: false).map { "> \($0)" }.joined(separator: "\n")
-        return "\n\nOn \(when), \(email.sender) wrote:\n\(body)"
+        return (marker, marker + body)
     }
 
     private func reply(all: Bool) {
@@ -453,14 +455,18 @@ struct EmailDetailView: View {
             draft.cc = others.joined(separator: ", ")
         }
         draft.subject = email.subject.lowercased().hasPrefix("re:") ? email.subject : "Re: \(email.subject)"
-        draft.body = signatureBlock(settings.signature) + quoted()
+        let q = quoted()
+        draft.body = signatureBlock(settings.signature) + q.block
+        draft.quotedMarker = q.marker
         path.append(.compose(draft))
     }
 
     private func forward() {
         var draft = ComposeDraft(title: "Forwarding email")
         draft.subject = email.subject.lowercased().hasPrefix("fwd:") ? email.subject : "Fwd: \(email.subject)"
-        draft.body = signatureBlock(settings.signature) + "\n\n---------- Forwarded message ----------\nFrom: \(email.sender)\nSubject: \(email.subject)\n\n\(email.text)"
+        let forwardMarker = "\n\n---------- Forwarded message ----------\n"
+        draft.body = signatureBlock(settings.signature) + "\(forwardMarker)From: \(email.sender)\nSubject: \(email.subject)\n\n\(email.text)"
+        draft.quotedMarker = forwardMarker
         path.append(.compose(draft))
     }
 }

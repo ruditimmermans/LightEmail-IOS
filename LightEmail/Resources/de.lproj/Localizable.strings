@@ -149,3 +149,13 @@
 "When \"Remind if app is closed\" is enabled, Light Mail posts a reminder notification if you swipe the app closed while it is running so you can tap it to reopen. Because iOS does not allow apps to stay open after being swiped away, delivery is best-effort." = "Wenn „Erinnern, wenn App geschlossen wird“ aktiviert ist, sendet Light Mail eine Erinnerung, falls du die App im laufenden Betrieb im App-Umschalter schließt, sodass du sie per Tippen wieder öffnen kannst. Da iOS Apps nach dem Wegwischen sofort beendet, erfolgt die Zustellung nach bestem Bemühen.";
 "Light Mail was closed" = "Light Mail wurde geschlossen";
 "Tap to reopen Light Mail so new emails keep arriving in the background." = "Tippe hier, um Light Mail wieder zu öffnen, damit neue E-Mails weiterhin im Hintergrund ankommen.";
+"Use photo signature" = "Foto-Signatur verwenden";
+"Photo Signature" = "Foto-Signatur";
+"Include photo signature" = "Foto-Signatur einfügen";
+"Photo Signature Size: %lld px" = "Größe der Foto-Signatur: %lld px";
+"Choose Signature Photo" = "Signaturfoto wählen";
+"Change Signature Photo" = "Signaturfoto ändern";
+"Remove Signature Photo" = "Signaturfoto entfernen";
+"Loading photo…" = "Foto wird geladen…";
+"Could not load the selected photo." = "Das ausgewählte Foto konnte nicht geladen werden.";
+"Sent as an inline image at the end of your signature. Emails with a photo signature are sent in HTML format with a plain-text fallback." = "Wird als eingebettetes Bild am Ende deiner Signatur gesendet. E-Mails mit Foto-Signatur werden im HTML-Format mit Nur-Text-Fallback gesendet.";

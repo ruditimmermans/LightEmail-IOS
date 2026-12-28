@@ -512,13 +512,16 @@ final class MailService: ObservableObject {
     // MARK: Sending
 
     func send(to: String, cc: String, bcc: String, subject: String, body: String,
-              attachments: [OutgoingAttachment]) async -> Bool {
+              attachments: [OutgoingAttachment],
+              inlineSignature: InlineImage? = nil,
+              quotedMarker: String? = nil) async -> Bool {
         do {
             let (acc, pw) = try connectionInfo()
             let toList = MimeText.addresses(in: to), ccList = MimeText.addresses(in: cc), bccList = MimeText.addresses(in: bcc)
             guard !toList.isEmpty else { throw MailError(String(localized: "Enter a recipient")) }
             let message = MimeBuilder.build(from: acc.email, fromName: acc.senderName, to: toList, cc: ccList,
-                                            subject: subject, body: body, attachments: attachments)
+                                            subject: subject, body: body, attachments: attachments,
+                                            inlineSignature: inlineSignature, quotedMarker: quotedMarker)
             try await SmtpClient.send(account: acc, password: pw, recipients: toList + ccList + bccList, message: message)
             if let sent = specialFolder("sent") {
                 try? await withImap { try await $0.append(message: message, to: sent) }

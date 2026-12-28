@@ -23,13 +23,13 @@
       "screenshotURLs": [],
       "versions": [
         {
-          "version": "1.5",
+          "version": "1.6",
           "buildVersion": "1",
-          "date": "2026-12-28T09:19:20Z",
-          "localizedDescription": "Latest automated build from `main` (commit `994d32e`).\n\n### Changes\n- Bump version to 1.5 (`296d1b4`)\n- Add option to use a photo signature (`200f5a7`)\n- Update apps.json for Light Mail (latest) [skip ci] (`d22408e`)\n\n**Full Changelog**: https://github.com/ruditimmermans/LightEmail-IOS/compare/3b89654...994d32e",
+          "date": "2026-12-28T11:09:36Z",
+          "localizedDescription": "Light Mail v1.6 (build 1) — latest automated build from `main` (commit `e0d5211`).\n\n### Changes\n- Switch Build IPA default runner from macos-15-intel to macos-15 (`5c84427`)\n- Fix Release build error in MailViews and widget switch warning (`797b83c`)\n- Add WidgetKit support and include version number in GitHub releases (`acd832c`)\n- Update apps.json for Light Mail (latest) [skip ci] (`1537cf7`)\n\n**Full Changelog**: https://github.com/ruditimmermans/LightEmail-IOS/compare/994d32e...e0d5211",
           "downloadURL": "https://github.com/ruditimmermans/LightEmail-IOS/releases/download/latest/LightMail.ipa",
-          "size": 1525907,
-          "sha256": "5258587f277e129bc189a50c5755aad7e3c14b9215326a1f5df4e41f13b9488a",
+          "size": 1683674,
+          "sha256": "527e80d2575fac704c0c263917cb2b43e3b72914f7fc642fb08c361ea83bea96",
           "minOSVersion": "17.0"
         }
       ],

@@ -62,4 +62,37 @@ final class ImapIdleTests: XCTestCase {
         XCTAssertFalse(MailConnection.isTimeout(URLError(.networkConnectionLost)))
         XCTAssertFalse(MailConnection.isTimeout(MailError("Connection closed by server")))
     }
+
+    func testParseListedFoldersHandlesSubfoldersLiteralsEscapesAndDeduplication() {
+        let responses: [ImapResponse] = [
+            ImapResponse(segments: ["* LIST (\\HasNoChildren) \"/\" INBOX"]),
+            ImapResponse(segments: ["* LIST (\\Noselect \\HasChildren) \"/\" \"[Gmail]\""]),
+            ImapResponse(segments: ["* LIST (\\HasNoChildren \\Sent) \"/\" \"[Gmail]/Sent Mail\""]),
+            ImapResponse(segments: ["* LIST (\\HasNoChildren) \"\\\\\" \"Work\\\\Invoices\""]),
+            ImapResponse(segments: ["* LIST (\\HasNoChildren) \"\\\"\" \"Quoted\\\"Name\""]),
+            ImapResponse(segments: ["* LIST () NIL \"INBOX.New Folder\""]),
+            ImapResponse(segments: ["* LIST (\\HasNoChildren) \"/\" ", ""], literals: [Data("Rechnungen 2026".utf8)]),
+            ImapResponse(segments: ["* LIST (\\Marked) \"/\" INBOX"]),
+            ImapResponse(segments: ["* LIST (\\NonExistent) \"/\" Ghost"])
+        ]
+
+        let folders = ImapClient.parseListedFolders(from: responses)
+        XCTAssertEqual(folders, [
+            ImapClient.ListedFolder(name: "INBOX", attributes: ["\\hasnochildren", "\\marked"]),
+            ImapClient.ListedFolder(name: "[Gmail]/Sent Mail", attributes: ["\\hasnochildren", "\\sent"]),
+            ImapClient.ListedFolder(name: "Work\\Invoices", attributes: ["\\hasnochildren"]),
+            ImapClient.ListedFolder(name: "Quoted\"Name", attributes: ["\\hasnochildren"]),
+            ImapClient.ListedFolder(name: "INBOX.New Folder", attributes: []),
+            ImapClient.ListedFolder(name: "Rechnungen 2026", attributes: ["\\hasnochildren"]),
+        ])
+    }
+
+    func testParseStatusReadsCountsInsideParentheses() {
+        let responses = [
+            ImapResponse(segments: ["* STATUS \"Messages 2026\" (MESSAGES 42 UNSEEN 5)"])
+        ]
+        let status = ImapClient.parseStatus(from: responses)
+        XCTAssertEqual(status.messages, 42)
+        XCTAssertEqual(status.unseen, 5)
+    }
 }

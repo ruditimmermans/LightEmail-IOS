@@ -63,6 +63,97 @@ final class ImapIdleTests: XCTestCase {
         XCTAssertFalse(MailConnection.isTimeout(MailError("Connection closed by server")))
     }
 
+    func testMailConnectionDroppedDetection() {
+        XCTAssertTrue(MailConnection.isConnectionDropped(ConnectionDroppedError()))
+        XCTAssertTrue(MailConnection.isConnectionDropped(ConnectionDroppedError("* BYE Server shutting down")))
+        XCTAssertTrue(MailConnection.isConnectionDropped(MailError("Connection closed by server")))
+        XCTAssertTrue(MailConnection.isConnectionDropped(MailError("Connection read returned no data")))
+        XCTAssertTrue(MailConnection.isConnectionDropped(MailError("* BYE Disconnected for inactivity")))
+        XCTAssertTrue(MailConnection.isConnectionDropped(URLError(.networkConnectionLost)))
+        XCTAssertTrue(MailConnection.isConnectionDropped(URLError(.timedOut)))
+        XCTAssertTrue(MailConnection.isConnectionDropped(NSError(domain: NSPOSIXErrorDomain, code: Int(POSIXError.ECONNRESET.rawValue))))
+        XCTAssertTrue(MailConnection.isConnectionDropped(NSError(domain: NSPOSIXErrorDomain, code: Int(POSIXError.EPIPE.rawValue))))
+        XCTAssertTrue(MailConnection.isConnectionDropped(NSError(domain: NSOSStatusErrorDomain, code: -9806)))
+        let wrapped = NSError(domain: "TestDomain", code: 1, userInfo: [NSUnderlyingErrorKey: ConnectionDroppedError()])
+        XCTAssertTrue(MailConnection.isConnectionDropped(wrapped))
+
+        XCTAssertFalse(MailConnection.isConnectionDropped(MailError("NO [AUTHENTICATIONFAILED] Invalid credentials")))
+        XCTAssertFalse(MailConnection.isConnectionDropped(CancellationError()))
+        XCTAssertFalse(MailConnection.isConnectionDropped(URLError(.cancelled)))
+        XCTAssertFalse(MailConnection.isConnectionDropped(URLError(.cannotFindHost)))
+    }
+
+    func testMailConnectionTransientNetworkAndCancellationDetection() {
+        XCTAssertTrue(MailConnection.isTransientNetworkError(ConnectionDroppedError()))
+        XCTAssertTrue(MailConnection.isTransientNetworkError(URLError(.notConnectedToInternet)))
+        XCTAssertTrue(MailConnection.isTransientNetworkError(URLError(.cannotConnectToHost)))
+        XCTAssertTrue(MailConnection.isTransientNetworkError(NSError(domain: NSPOSIXErrorDomain, code: Int(POSIXError.ECONNREFUSED.rawValue))))
+
+        XCTAssertTrue(MailConnection.isCancellation(CancellationError()))
+        XCTAssertTrue(MailConnection.isCancellation(URLError(.cancelled)))
+        XCTAssertFalse(MailConnection.isTransientNetworkError(CancellationError()))
+        XCTAssertFalse(MailConnection.isTransientNetworkError(URLError(.cancelled)))
+        XCTAssertFalse(MailConnection.isTransientNetworkError(MailError("NO Authentication failed")))
+    }
+
+    func testMailConnectionWithRetryRecoversAfterDroppedConnection() async throws {
+        var attempts = 0
+        var delays: [UInt64] = []
+        let value = try await MailConnection.withRetry(
+            maxAttempts: 3,
+            baseDelay: 0.5,
+            sleep: { delays.append($0) }
+        ) {
+            attempts += 1
+            if attempts < 3 {
+                throw ConnectionDroppedError("Connection closed by server")
+            }
+            return "reconnected"
+        }
+        XCTAssertEqual(value, "reconnected")
+        XCTAssertEqual(attempts, 3)
+        XCTAssertEqual(delays, [500_000_000, 1_000_000_000])
+    }
+
+    func testMailConnectionWithRetryDoesNotRetryAuthOrCancellationErrors() async {
+        var authAttempts = 0
+        do {
+            let _: Void = try await MailConnection.withRetry(maxAttempts: 3, baseDelay: 0.5, sleep: { _ in }) {
+                authAttempts += 1
+                throw MailError("NO [AUTHENTICATIONFAILED] Bad password")
+            }
+            XCTFail("Expected auth error to be thrown")
+        } catch {
+            XCTAssertEqual(authAttempts, 1)
+        }
+
+        var cancelAttempts = 0
+        do {
+            let _: Void = try await MailConnection.withRetry(maxAttempts: 3, baseDelay: 0.5, sleep: { _ in }) {
+                cancelAttempts += 1
+                throw CancellationError()
+            }
+            XCTFail("Expected cancellation error to be thrown")
+        } catch {
+            XCTAssertEqual(cancelAttempts, 1)
+        }
+    }
+
+    func testMailConnectionWithRetryThrowsAfterMaxAttempts() async {
+        var attempts = 0
+        var sleeps = 0
+        do {
+            let _: Void = try await MailConnection.withRetry(maxAttempts: 3, baseDelay: 0.25, sleep: { _ in sleeps += 1 }) {
+                attempts += 1
+                throw URLError(.networkConnectionLost)
+            }
+            XCTFail("Expected dropped connection error after max attempts")
+        } catch {
+            XCTAssertEqual(attempts, 3)
+            XCTAssertEqual(sleeps, 2)
+        }
+    }
+
     func testParseListedFoldersHandlesSubfoldersLiteralsEscapesAndDeduplication() {
         let responses: [ImapResponse] = [
             ImapResponse(segments: ["* LIST (\\HasNoChildren) \"/\" INBOX"]),

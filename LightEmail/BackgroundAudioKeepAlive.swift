@@ -12,6 +12,7 @@ final class BackgroundAudioKeepAlive {
     private static let silentWavData: Data = makeSilentWavData()
 
     private(set) var isRunning = false
+    var onPlaybackRecovered: (() -> Void)?
     private var isEnabled = false
     private var player: AVAudioPlayer?
     private var observers: [NSObjectProtocol] = []
@@ -109,6 +110,9 @@ final class BackgroundAudioKeepAlive {
                 self.isRunning = false
                 if self.isEnabled {
                     self.ensurePlaying()
+                    if self.isRunning {
+                        self.onPlaybackRecovered?()
+                    }
                 }
             }
         })
@@ -123,11 +127,16 @@ final class BackgroundAudioKeepAlive {
             guard isEnabled else { return }
             retryTask?.cancel()
             ensurePlaying()
-            if !isRunning {
+            if isRunning {
+                onPlaybackRecovered?()
+            } else {
                 retryTask = Task { @MainActor [weak self] in
                     try? await Task.sleep(nanoseconds: 1_500_000_000)
                     guard let self, !Task.isCancelled, self.isEnabled, !self.isRunning else { return }
                     self.ensurePlaying()
+                    if self.isRunning {
+                        self.onPlaybackRecovered?()
+                    }
                 }
             }
         @unknown default:

@@ -62,7 +62,11 @@ final class ImapClient {
         onOpen?(client)
         try Task.checkCancellation()
         let greeting = try await conn.readLine(timeout: ioTimeout) // greeting
-        client.ingestCapabilities(from: String(decoding: greeting, as: UTF8.self), allowBracketCode: true)
+        let greetingText = String(decoding: greeting, as: UTF8.self)
+        if Self.isByeLine(greetingText) {
+            throw ConnectionDroppedError(greetingText)
+        }
+        client.ingestCapabilities(from: greetingText, allowBracketCode: true)
         if !implicit {
             try await client.run("STARTTLS")
             conn.startTLS()
@@ -76,6 +80,35 @@ final class ImapClient {
         return result
     }
 
+    /// Opens a session and automatically re-establishes a fresh connection when the server drops
+    /// the connection or a transient network hiccup occurs.
+    static func withReconnectingSession<T>(
+        account: Account,
+        password: String,
+        ioTimeout: TimeInterval = 20,
+        commandTimeout: TimeInterval = 30,
+        maxAttempts: Int = 3,
+        retryDelay: TimeInterval = 0.75,
+        shouldRetry: (Error) -> Bool = { MailConnection.isTransientNetworkError($0) },
+        onOpen: ((ImapClient) -> Void)? = nil,
+        _ body: (ImapClient) async throws -> T
+    ) async throws -> T {
+        try await MailConnection.withRetry(
+            maxAttempts: maxAttempts,
+            baseDelay: retryDelay,
+            shouldRetry: shouldRetry
+        ) {
+            try await withSession(
+                account: account,
+                password: password,
+                ioTimeout: ioTimeout,
+                commandTimeout: commandTimeout,
+                onOpen: onOpen,
+                body
+            )
+        }
+    }
+
     static func quote(_ s: String) -> String {
         "\"" + s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
     }
@@ -87,6 +120,7 @@ final class ImapClient {
     @discardableResult
     func run(_ command: String, timeout: TimeInterval? = nil) async throws -> [ImapResponse] {
         let effectiveTimeout = timeout ?? defaultTimeout
+        let isLogout = command.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == "LOGOUT"
         tagCounter += 1
         let tag = "A\(tagCounter)"
         try await conn.write("\(tag) \(command)\r\n", timeout: effectiveTimeout)
@@ -99,6 +133,9 @@ final class ImapClient {
                 ingestCapabilities(from: status, allowBracketCode: true)
                 if status.uppercased().hasPrefix("OK") { return untagged }
                 throw MailError(status)
+            }
+            if !isLogout, Self.isByeLine(text) {
+                throw ConnectionDroppedError(text)
             }
             if text.hasPrefix("* ") {
                 if let exists = Self.existsCount(text) { selectedExists = exists }
@@ -411,16 +448,21 @@ final class ImapClient {
         }
     }
 
-    func append(message: Data, to folder: String, flags: String = "\\Seen") async throws {
+    func append(message: Data, to folder: String, flags: String = "\\Seen",
+                onBeforeBodyWrite: () -> Void = {}) async throws {
         tagCounter += 1
         let tag = "A\(tagCounter)"
         try await conn.write("\(tag) APPEND \(Self.quote(folder)) (\(flags)) {\(message.count)}\r\n")
         let cont = try await conn.readLine()
-        guard String(decoding: cont, as: UTF8.self).hasPrefix("+") else { throw MailError("APPEND refused") }
+        let contText = String(decoding: cont, as: UTF8.self)
+        if Self.isByeLine(contText) { throw ConnectionDroppedError(contText) }
+        guard contText.hasPrefix("+") else { throw MailError("APPEND refused") }
+        onBeforeBodyWrite()
         try await conn.write(message)
         try await conn.write("\r\n")
         while true {
             let line = try await readLogicalLine().text
+            if Self.isByeLine(line) { throw ConnectionDroppedError(line) }
             if line.hasPrefix(tag + " ") {
                 if line.dropFirst(tag.count + 1).uppercased().hasPrefix("OK") { return }
                 throw MailError(line)

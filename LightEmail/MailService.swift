@@ -80,6 +80,9 @@ final class MailService: ObservableObject {
     private var folderRefreshShouldShowErrors = false
     private var hasActivatedOnce = false
     private var serverSupportsIdle: Bool?
+    private var pendingRecoveryRefresh = false
+    private var idleNeedsReconnect = false
+    private var lastIdleRestartDate: Date?
     private let backgroundTaskGuard = BackgroundTaskGuard()
     private var backgroundSyncTask: Task<Void, Never>?
     private var contactsChangeObserver: NSObjectProtocol?
@@ -97,6 +100,9 @@ final class MailService: ObservableObject {
             Task { @MainActor in
                 self?.syncWidgetSnapshot()
             }
+        }
+        BackgroundAudioKeepAlive.shared.onPlaybackRecovered = { [weak self] in
+            self?.handleBackgroundKeepAliveRecovered()
         }
         syncWidgetSnapshot()
         contactsChangeObserver = NotificationCenter.default.addObserver(
@@ -169,9 +175,24 @@ final class MailService: ObservableObject {
         return (settings.account, settings.password)
     }
 
-    private func withImap<T>(onOpen: ((ImapClient) -> Void)? = nil,
-                             _ body: (ImapClient) async throws -> T) async throws -> T {
+    private func withImap<T>(
+        retryOnDisconnect: Bool = true,
+        maxAttempts: Int = 3,
+        shouldRetry: (Error) -> Bool = { MailConnection.isTransientNetworkError($0) },
+        onOpen: ((ImapClient) -> Void)? = nil,
+        _ body: (ImapClient) async throws -> T
+    ) async throws -> T {
         let (acc, pw) = try connectionInfo()
+        if retryOnDisconnect {
+            return try await ImapClient.withReconnectingSession(
+                account: acc,
+                password: pw,
+                maxAttempts: maxAttempts,
+                shouldRetry: shouldRetry,
+                onOpen: onOpen,
+                body
+            )
+        }
         return try await ImapClient.withSession(account: acc, password: pw, onOpen: onOpen, body)
     }
 
@@ -192,6 +213,9 @@ final class MailService: ObservableObject {
         BackgroundAudioKeepAlive.shared.stop()
         clearForceCloseReminderNotification()
         serverSupportsIdle = nil
+        pendingRecoveryRefresh = false
+        idleNeedsReconnect = false
+        lastIdleRestartDate = nil
         cache = [:]; folders = []; emails = []; folderAttributes = [:]
         ["emails.json", "folders.json", "folderAttributes.json"].forEach(LocalStore.remove)
         settings.password = ""
@@ -220,7 +244,13 @@ final class MailService: ObservableObject {
 
     /// Verifies credentials by logging in and listing folders.
     func verifyAndSave(account: Account, password: String) async throws {
-        let listed = try await ImapClient.withSession(account: account, password: password) { try await $0.listFolders() }
+        let listed = try await ImapClient.withReconnectingSession(
+            account: account,
+            password: password,
+            maxAttempts: 2,
+            retryDelay: 0.5,
+            shouldRetry: { MailConnection.isConnectionDropped($0) }
+        ) { try await $0.listFolders() }
         guard !listed.isEmpty else { throw MailError(String(localized: "No folders found")) }
         settings.account = account
         settings.password = password
@@ -252,7 +282,15 @@ final class MailService: ObservableObject {
                     var infos: [FolderInfo] = []
                     var attrs: [String: [String]] = [:]
                     for f in listed {
-                        let st = (try? await c.status(f.name)) ?? (0, 0)
+                        let st: (messages: Int, unseen: Int)
+                        do {
+                            st = try await c.status(f.name)
+                        } catch {
+                            if Task.isCancelled || MailConnection.isCancellation(error) || MailConnection.isTransientNetworkError(error) {
+                                throw error
+                            }
+                            st = (0, 0)
+                        }
                         infos.append(FolderInfo(name: f.name, messageCount: st.0, unreadCount: st.1))
                         attrs[f.name] = f.attributes
                     }
@@ -272,8 +310,15 @@ final class MailService: ObservableObject {
                 self.updateAppBadge()
                 self.syncWidgetSnapshot()
             } catch {
-                if self.folderRefreshGeneration == generation, !Task.isCancelled, self.folderRefreshShouldShowErrors {
-                    self.errorMessage = error.localizedDescription
+                if self.folderRefreshGeneration == generation,
+                   !Task.isCancelled,
+                   !MailConnection.isCancellation(error) {
+                    if MailConnection.isTransientNetworkError(error) {
+                        self.scheduleReconnectAfterDrop()
+                    }
+                    if self.folderRefreshShouldShowErrors && !MailConnection.isConnectionDropped(error) {
+                        self.errorMessage = error.localizedDescription
+                    }
                 }
             }
         }
@@ -309,16 +354,28 @@ final class MailService: ObservableObject {
         let handle = ImapCancelHandle()
         let ioTimeout: TimeInterval = isBackground ? 12 : 20
         let commandTimeout: TimeInterval = isBackground ? 12 : 30
+        let maxAttempts = isBackground ? 2 : 3
+        let retryDelay: TimeInterval = isBackground ? 0.5 : 0.75
         let (acc, pw) = try connectionInfo()
         let (folderStatus, uidValidity, summaries): ((messages: Int, unseen: Int)?, Int?, [HeaderSummary]) = try await withTaskCancellationHandler {
-            try await ImapClient.withSession(
+            try await ImapClient.withReconnectingSession(
                 account: acc,
                 password: pw,
                 ioTimeout: ioTimeout,
                 commandTimeout: commandTimeout,
+                maxAttempts: maxAttempts,
+                retryDelay: retryDelay,
                 onOpen: { client in handle.attach(client) }
             ) { c in
-                let st = try? await c.status(folder)
+                let st: (messages: Int, unseen: Int)?
+                do {
+                    st = try await c.status(folder)
+                } catch {
+                    if Task.isCancelled || MailConnection.isCancellation(error) || MailConnection.isTransientNetworkError(error) {
+                        throw error
+                    }
+                    st = nil
+                }
                 try await c.select(folder, readOnly: true)
                 return (st, c.selectedUidValidity, try await c.fetchLatestSummaries(limit: Self.syncLimit))
             }
@@ -369,17 +426,23 @@ final class MailService: ObservableObject {
         return SyncFolderResult(fresh: fresh, uidValidity: uidValidity)
     }
 
-    func refreshEmails(showLoading: Bool = true) async {
+    func refreshEmails(showLoading: Bool = true, showErrors: Bool = true) async {
         guard settings.isConfigured else { return }
         if showLoading { isLoading = true }
         defer { isLoading = false }
         do {
             let result = try await syncWithMetadata(folder: currentFolder, isBackground: false)
-            if currentFolder.uppercased() == "INBOX" {
+            if isInboxFolder(currentFolder) {
                 await notify(about: result.fresh, uidValidity: result.uidValidity)
             }
         } catch {
-            errorMessage = error.localizedDescription
+            if Task.isCancelled || MailConnection.isCancellation(error) { return }
+            if MailConnection.isTransientNetworkError(error) {
+                scheduleReconnectAfterDrop()
+            }
+            if showErrors && !MailConnection.isConnectionDropped(error) {
+                errorMessage = error.localizedDescription
+            }
         }
     }
 
@@ -456,7 +519,12 @@ final class MailService: ObservableObject {
             if !email.isRead { adjustFolderUnreadCount(folder: email.folder, delta: -1) }
             return updated
         } catch {
-            errorMessage = error.localizedDescription
+            if !Task.isCancelled && !MailConnection.isCancellation(error) {
+                if MailConnection.isTransientNetworkError(error) {
+                    scheduleReconnectAfterDrop()
+                }
+                errorMessage = error.localizedDescription
+            }
             var failed = email
             failed.text = String(localized: "Error reading content")
             return failed
@@ -485,9 +553,16 @@ final class MailService: ObservableObject {
                     try await c.setSeen(uid: email.uid, seen: read)
                 }
             } catch {
-                errorMessage = error.localizedDescription
                 replace(email)
                 if delta != 0 { adjustFolderUnreadCount(folder: email.folder, delta: -delta) }
+                if !Task.isCancelled && !MailConnection.isCancellation(error) {
+                    if MailConnection.isTransientNetworkError(error) {
+                        scheduleReconnectAfterDrop()
+                    }
+                    if !MailConnection.isConnectionDropped(error) {
+                        errorMessage = error.localizedDescription
+                    }
+                }
             }
         }
     }
@@ -502,23 +577,35 @@ final class MailService: ObservableObject {
     func delete(_ email: EmailMessage) async {
         do {
             let trash = specialFolder("trash")
+            var copied = false
             try await withImap { c in
                 try await c.select(email.folder)
-                if let trash, trash != email.folder { try await c.copy(uid: email.uid, to: trash) }
+                if let trash, trash != email.folder, !copied {
+                    try await c.copy(uid: email.uid, to: trash)
+                    copied = true
+                }
                 try await c.delete(uid: email.uid)
             }
             removeLocal(email)
             if !email.isRead { adjustFolderUnreadCount(folder: email.folder, delta: -1) }
         } catch {
+            if Task.isCancelled || MailConnection.isCancellation(error) { return }
+            if MailConnection.isTransientNetworkError(error) {
+                scheduleReconnectAfterDrop()
+            }
             errorMessage = error.localizedDescription
         }
     }
 
     func move(_ email: EmailMessage, to target: String) async {
         do {
+            var copied = false
             try await withImap { c in
                 try await c.select(email.folder)
-                try await c.copy(uid: email.uid, to: target)
+                if !copied {
+                    try await c.copy(uid: email.uid, to: target)
+                    copied = true
+                }
                 try await c.delete(uid: email.uid)
             }
             removeLocal(email)
@@ -528,6 +615,10 @@ final class MailService: ObservableObject {
                 adjustFolderUnreadCount(folder: target, delta: 1)
             }
         } catch {
+            if Task.isCancelled || MailConnection.isCancellation(error) { return }
+            if MailConnection.isTransientNetworkError(error) {
+                scheduleReconnectAfterDrop()
+            }
             errorMessage = error.localizedDescription
         }
     }
@@ -544,6 +635,10 @@ final class MailService: ObservableObject {
             if currentFolder == trash { emails = [] }
             await refreshFolders()
         } catch {
+            if Task.isCancelled || MailConnection.isCancellation(error) { return }
+            if MailConnection.isTransientNetworkError(error) {
+                scheduleReconnectAfterDrop()
+            }
             errorMessage = error.localizedDescription
         }
     }
@@ -564,7 +659,12 @@ final class MailService: ObservableObject {
             try data.write(to: url, options: .completeFileProtection)
             return url
         } catch {
-            errorMessage = error.localizedDescription
+            if !Task.isCancelled && !MailConnection.isCancellation(error) {
+                if MailConnection.isTransientNetworkError(error) {
+                    scheduleReconnectAfterDrop()
+                }
+                errorMessage = error.localizedDescription
+            }
             return nil
         }
     }
@@ -584,11 +684,16 @@ final class MailService: ObservableObject {
                                             inlineSignature: inlineSignature, quotedMarker: quotedMarker)
             try await SmtpClient.send(account: acc, password: pw, recipients: toList + ccList + bccList, message: message)
             if let sent = specialFolder("sent") {
-                try? await withImap { try await $0.append(message: message, to: sent) }
+                var bodyWritten = false
+                _ = try? await withImap(shouldRetry: { !bodyWritten && MailConnection.isTransientNetworkError($0) }) {
+                    try await $0.append(message: message, to: sent, onBeforeBodyWrite: { bodyWritten = true })
+                }
             }
             return true
         } catch {
-            errorMessage = error.localizedDescription
+            if !Task.isCancelled && !MailConnection.isCancellation(error) {
+                errorMessage = error.localizedDescription
+            }
             return false
         }
     }
@@ -616,7 +721,25 @@ final class MailService: ObservableObject {
         syncBackgroundKeepAlive()
         let shouldSyncOnResume = hasActivatedOnce
         hasActivatedOnce = true
-        startIdle()
+        if settings.isConfigured {
+            startPathMonitor()
+            if !networkSatisfied {
+                idleStatus = .waitingForNetwork
+            } else if shouldSyncOnResume {
+                switch idleStatus {
+                case .error, .stopped:
+                    restartIdleLoop()
+                default:
+                    if idleNeedsReconnect {
+                        restartIdleLoop()
+                    } else {
+                        startIdleLoop()
+                    }
+                }
+            } else {
+                startIdleLoop()
+            }
+        }
         Task { [weak self] in
             guard let self else { return }
             _ = await self.loadSystemContacts(requestPermissionIfNeeded: false)
@@ -624,13 +747,22 @@ final class MailService: ObservableObject {
         if shouldSyncOnResume && settings.isConfigured {
             Task { [weak self] in
                 guard let self else { return }
-                async let foldersRefresh: Void = self.refreshFolders(showErrors: false)
                 await self.syncInbox()
-                if self.currentFolder.uppercased() != "INBOX" {
-                    await self.refreshEmails(showLoading: false)
+                if !self.isInboxFolder(self.currentFolder) {
+                    await self.refreshEmails(showLoading: false, showErrors: false)
                 }
-                await foldersRefresh
+                await self.refreshFolders(showErrors: false)
             }
+        }
+    }
+
+    private func handleBackgroundKeepAliveRecovered() {
+        guard settings.isConfigured, settings.backgroundKeepAlive, BackgroundAudioKeepAlive.shared.isRunning else { return }
+        startPathMonitor()
+        if networkSatisfied {
+            restartIdleLoop()
+        } else {
+            idleNeedsReconnect = true
         }
     }
 
@@ -708,13 +840,56 @@ final class MailService: ObservableObject {
         startIdleLoop()
     }
 
+    private func scheduleReconnectAfterDrop() {
+        pendingRecoveryRefresh = true
+        guard settings.isConfigured else { return }
+        let shouldKeepIdle = UIApplication.shared.applicationState != .background
+            || (settings.backgroundKeepAlive && BackgroundAudioKeepAlive.shared.isRunning)
+        guard shouldKeepIdle else { return }
+        startPathMonitor()
+        guard networkSatisfied else {
+            idleStatus = .waitingForNetwork
+            return
+        }
+        if idleTask == nil || idleStatus == .stopped {
+            startIdleLoop()
+            return
+        }
+        let recentlyRestarted = lastIdleRestartDate.map { Date().timeIntervalSince($0) < 10 } ?? false
+        guard !recentlyRestarted else { return }
+        switch idleStatus {
+        case .idle, .error:
+            restartIdleLoop()
+        case .connecting, .polling, .waitingForNetwork, .stopped:
+            break
+        }
+    }
+
+    private func performPendingRecoveryRefresh() async {
+        guard pendingRecoveryRefresh else { return }
+        pendingRecoveryRefresh = false
+        if !isInboxFolder(currentFolder) {
+            await refreshEmails(showLoading: false, showErrors: false)
+        }
+        await refreshFolders(showErrors: false)
+    }
+
     private func startIdleLoop() {
         guard idleTask == nil, settings.isConfigured, networkSatisfied else { return }
         idleGeneration &+= 1
         let generation = idleGeneration
+        idleNeedsReconnect = false
+        lastIdleRestartDate = Date()
         idleTask = Task { [weak self] in
+            defer {
+                if let self, self.idleGeneration == generation {
+                    self.activeIdleHandle = nil
+                    self.idleTask = nil
+                }
+            }
             var backoffSeconds: TimeInterval = 5
             var lastSyncedState: MailboxState?
+            var needsPostReconnectSync = false
             while !Task.isCancelled {
                 guard let self, self.idleGeneration == generation else { return }
                 guard self.networkSatisfied else {
@@ -723,10 +898,16 @@ final class MailService: ObservableObject {
                 }
                 if self.serverSupportsIdle == false {
                     self.idleStatus = .polling
-                    try? await Task.sleep(nanoseconds: Self.fallbackPollSeconds * 1_000_000_000)
+                    let pollSeconds: UInt64 = self.pendingRecoveryRefresh ? 5 : Self.fallbackPollSeconds
+                    try? await Task.sleep(nanoseconds: pollSeconds * 1_000_000_000)
                     guard !Task.isCancelled, self.idleGeneration == generation else { return }
                     if self.networkSatisfied {
-                        await self.syncInbox()
+                        let synced = await self.syncInbox()
+                        if synced && self.pendingRecoveryRefresh {
+                            Task { [weak self] in
+                                await self?.performPendingRecoveryRefresh()
+                            }
+                        }
                     }
                     continue
                 }
@@ -735,9 +916,10 @@ final class MailService: ObservableObject {
                 let handle = ImapCancelHandle()
                 self.activeIdleHandle = handle
                 self.idleStatus = .connecting
+                var reachedIdle = false
                 do {
                     let exit: SessionExit = try await withTaskCancellationHandler {
-                        try await self.withImap(onOpen: { client in
+                        try await self.withImap(retryOnDisconnect: false, onOpen: { client in
                             handle.attach(client)
                         }) { c in
                             if self.serverSupportsIdle == nil {
@@ -750,7 +932,9 @@ final class MailService: ObservableObject {
                             while !Task.isCancelled && self.idleGeneration == generation {
                                 let currentState = c.mailboxState
                                 let needsInitialSync: Bool
-                                if let lastSyncedState {
+                                if needsPostReconnectSync || self.pendingRecoveryRefresh {
+                                    needsInitialSync = true
+                                } else if let lastSyncedState {
                                     needsInitialSync = (currentState != lastSyncedState)
                                 } else if let knownCount {
                                     needsInitialSync = (currentState.exists != knownCount)
@@ -758,10 +942,17 @@ final class MailService: ObservableObject {
                                     needsInitialSync = false
                                 }
                                 if needsInitialSync {
+                                    let shouldRunRecovery = self.pendingRecoveryRefresh
                                     let synced = await self.syncInbox()
                                     guard !Task.isCancelled, self.idleGeneration == generation else { return .stopped }
                                     if synced {
                                         lastSyncedState = currentState
+                                        needsPostReconnectSync = false
+                                        if shouldRunRecovery {
+                                            Task { [weak self] in
+                                                await self?.performPendingRecoveryRefresh()
+                                            }
+                                        }
                                         try await c.noop() // pick up any change that arrived during sync
                                     } else {
                                         try? await Task.sleep(nanoseconds: 10_000_000_000)
@@ -769,6 +960,7 @@ final class MailService: ObservableObject {
                                     continue
                                 }
                                 backoffSeconds = 5
+                                reachedIdle = true
                                 self.idleStatus = .idle
                                 let outcome = try await c.idle(maxSeconds: Self.idleRefreshSeconds)
                                 guard !Task.isCancelled, self.idleGeneration == generation else { return .stopped }
@@ -802,7 +994,9 @@ final class MailService: ObservableObject {
                         self.serverSupportsIdle = false
                         self.idleStatus = .polling
                     case .bye:
+                        needsPostReconnectSync = true
                         backoffSeconds = 5
+                        self.idleStatus = .connecting
                         try? await Task.sleep(nanoseconds: 2_000_000_000)
                     case .stopped:
                         return
@@ -819,9 +1013,17 @@ final class MailService: ObservableObject {
                         self.idleStatus = .waitingForNetwork
                         return
                     }
+                    needsPostReconnectSync = true
                     self.idleStatus = .error(error.localizedDescription)
-                    let delay = backoffSeconds * Double.random(in: 0.8...1.2)
-                    backoffSeconds = min(60, backoffSeconds * 2)
+                    let delay: TimeInterval
+                    if reachedIdle && MailConnection.isConnectionDropped(error) {
+                        // Healthy session was dropped by the server; reconnect quickly.
+                        delay = 2.0 * Double.random(in: 0.8...1.2)
+                        backoffSeconds = 5
+                    } else {
+                        delay = backoffSeconds * Double.random(in: 0.8...1.2)
+                        backoffSeconds = min(60, backoffSeconds * 2)
+                    }
                     try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
                 }
             }
@@ -882,9 +1084,17 @@ final class MailService: ObservableObject {
                 }
                 guard previous != signature else { return }
                 self.lastPathSignature = signature
-                let shouldKeepIdle = UIApplication.shared.applicationState == .active
+                let shouldKeepIdle = UIApplication.shared.applicationState != .background
                     || (self.settings.backgroundKeepAlive && BackgroundAudioKeepAlive.shared.isRunning)
-                guard shouldKeepIdle, self.settings.isConfigured else { return }
+                guard self.settings.isConfigured else { return }
+                guard shouldKeepIdle else {
+                    if !satisfied {
+                        if self.idleTask != nil { self.pauseIdleForOffline() }
+                    } else {
+                        self.idleNeedsReconnect = true
+                    }
+                    return
+                }
                 self.pathDebounceTask?.cancel()
                 if !satisfied {
                     self.pauseIdleForOffline()
@@ -896,9 +1106,12 @@ final class MailService: ObservableObject {
                     guard !Task.isCancelled, let self,
                           self.networkSatisfied,
                           self.settings.isConfigured else { return }
-                    let stillKeepIdle = UIApplication.shared.applicationState == .active
+                    let stillKeepIdle = UIApplication.shared.applicationState != .background
                         || (self.settings.backgroundKeepAlive && BackgroundAudioKeepAlive.shared.isRunning)
-                    guard stillKeepIdle else { return }
+                    guard stillKeepIdle else {
+                        self.idleNeedsReconnect = true
+                        return
+                    }
                     self.restartIdleLoop()
                     _ = await self.syncInbox(isBackground: UIApplication.shared.applicationState != .active)
                 }

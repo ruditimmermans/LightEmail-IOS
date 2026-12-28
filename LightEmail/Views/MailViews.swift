@@ -52,10 +52,8 @@ struct HomeView: View {
         .onChange(of: service.pendingMailto) { _, _ in consumePendingMailto() }
         .onChange(of: service.pendingWidgetAction) { _, _ in consumePendingWidgetAction() }
         .task {
-            async let foldersRefresh: Void = service.refreshFolders(showErrors: service.folders.isEmpty)
-            async let emailsRefresh: Void = service.refreshEmails()
-            await foldersRefresh
-            await emailsRefresh
+            await service.refreshEmails(showLoading: service.emails.isEmpty, showErrors: service.emails.isEmpty)
+            await service.refreshFolders(showErrors: service.folders.isEmpty)
         }
     }
 

@@ -47,8 +47,10 @@ struct HomeView: View {
         .onAppear { consumePendingMailto() }
         .onChange(of: service.pendingMailto) { _, _ in consumePendingMailto() }
         .task {
-            if service.folders.isEmpty { await service.refreshFolders() }
-            await service.refreshEmails()
+            async let foldersRefresh: Void = service.refreshFolders(showErrors: service.folders.isEmpty)
+            async let emailsRefresh: Void = service.refreshEmails()
+            await foldersRefresh
+            await emailsRefresh
         }
     }
 
@@ -77,7 +79,7 @@ struct MenuView: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("Folders") {
+                Section {
                     ForEach(service.folders) { folder in
                         Button {
                             service.selectFolder(folder.name)
@@ -92,6 +94,15 @@ struct MenuView: View {
                         }
                         .foregroundStyle(.primary)
                     }
+                } header: {
+                    HStack {
+                        Text("Folders")
+                        if service.isRefreshingFolders {
+                            Spacer()
+                            ProgressView()
+                                .controlSize(.small)
+                        }
+                    }
                 }
                 Section {
                     Button { choose(.addressBook) } label: { Label("Address Book", systemImage: "person.2") }
@@ -101,6 +112,8 @@ struct MenuView: View {
                 .foregroundStyle(.primary)
             }
             .themedBackground()
+            .refreshable { await service.refreshFolders(showErrors: true) }
+            .task { await service.refreshFolders(showErrors: false) }
             .navigationTitle("Light Mail")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Done") { choose(nil) } }
@@ -171,7 +184,12 @@ struct EmailListView: View {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Menu {
                     Toggle("Unread", isOn: $unreadOnly)
-                    Button { Task { await service.refreshEmails() } } label: {
+                    Button {
+                        Task {
+                            await service.refreshFolders()
+                            await service.refreshEmails()
+                        }
+                    } label: {
                         Label("Refresh", systemImage: "arrow.clockwise")
                     }
                     if service.isCurrentFolderTrash() {

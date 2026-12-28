@@ -217,41 +217,110 @@ final class ImapClient {
         try await run("NOOP", timeout: 15)
     }
 
-    struct ListedFolder { var name: String; var attributes: [String] }
+    struct ListedFolder: Equatable { var name: String; var attributes: [String] }
 
     func listFolders() async throws -> [ListedFolder] {
         let responses = try await run("LIST \"\" \"*\"")
-        return responses.compactMap { r in
-            let line = r.segments.joined()
-            guard line.uppercased().hasPrefix("* LIST"),
-                  let open = line.firstIndex(of: "("), let close = line.firstIndex(of: ")") else { return nil }
-            let attrs = line[line.index(after: open)..<close].split(separator: " ").map { $0.lowercased() }
-            if attrs.contains("\\noselect") || attrs.contains("\\nonexistent") { return nil }
-            var rest = line[line.index(after: close)...].trimmingCharacters(in: .whitespaces)
-            // skip the delimiter token
-            if rest.hasPrefix("\"") {
-                rest = String(rest.dropFirst())
-                if let end = rest.firstIndex(of: "\"") { rest = String(rest[rest.index(after: end)...]) }
-            } else if rest.uppercased().hasPrefix("NIL") { rest = String(rest.dropFirst(3)) }
-            rest = rest.trimmingCharacters(in: .whitespaces)
-            var name = rest
-            if rest.hasPrefix("\"") && rest.hasSuffix("\"") && rest.count >= 2 {
-                name = String(rest.dropFirst().dropLast())
-                    .replacingOccurrences(of: "\\\"", with: "\"").replacingOccurrences(of: "\\\\", with: "\\")
-            } else if r.segments.count > 1, let lit = r.firstLiteral {
-                name = String(decoding: lit, as: UTF8.self)
+        return Self.parseListedFolders(from: responses)
+    }
+
+    static func parseListedFolders(from responses: [ImapResponse]) -> [ListedFolder] {
+        var result: [ListedFolder] = []
+        var indexByName: [String: Int] = [:]
+        for r in responses {
+            guard let folder = parseListedFolder(r) else { continue }
+            if let existingIndex = indexByName[folder.name] {
+                var merged = result[existingIndex].attributes
+                for attr in folder.attributes where !merged.contains(attr) {
+                    merged.append(attr)
+                }
+                result[existingIndex].attributes = merged
+            } else {
+                indexByName[folder.name] = result.count
+                result.append(folder)
             }
-            return name.isEmpty ? nil : ListedFolder(name: name, attributes: attrs)
         }
+        return result
+    }
+
+    static func parseListedFolder(_ r: ImapResponse) -> ListedFolder? {
+        let line = r.segments.joined()
+        guard line.uppercased().hasPrefix("* LIST"),
+              let open = line.firstIndex(of: "("),
+              let close = line[open...].firstIndex(of: ")") else { return nil }
+        let attrs = line[line.index(after: open)..<close]
+            .split(whereSeparator: \.isWhitespace)
+            .map { $0.lowercased() }
+        if attrs.contains("\\noselect") || attrs.contains("\\nonexistent") { return nil }
+        var rest = line[line.index(after: close)...].trimmingCharacters(in: .whitespacesAndNewlines)
+        // Skip the hierarchy delimiter token (quoted-char or NIL).
+        if rest.hasPrefix("\"") {
+            var i = rest.index(after: rest.startIndex)
+            var escaped = false
+            while i < rest.endIndex {
+                let ch = rest[i]
+                if escaped {
+                    escaped = false
+                } else if ch == "\\" {
+                    escaped = true
+                } else if ch == "\"" {
+                    rest = String(rest[rest.index(after: i)...])
+                    break
+                }
+                i = rest.index(after: i)
+            }
+        } else if rest.uppercased().hasPrefix("NIL"),
+                  rest.count == 3 || rest[rest.index(rest.startIndex, offsetBy: 3)].isWhitespace {
+            rest = String(rest.dropFirst(3))
+        }
+        rest = rest.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name: String
+        if rest.isEmpty, let lit = r.firstLiteral {
+            name = String(decoding: lit, as: UTF8.self)
+        } else if rest.hasPrefix("\"") && rest.hasSuffix("\"") && rest.count >= 2 {
+            name = unescapeQuoted(String(rest.dropFirst().dropLast()))
+        } else {
+            name = rest
+        }
+        return name.isEmpty ? nil : ListedFolder(name: name, attributes: attrs)
+    }
+
+    private static func unescapeQuoted(_ s: String) -> String {
+        var out = ""
+        out.reserveCapacity(s.count)
+        var escaped = false
+        for ch in s {
+            if escaped {
+                out.append(ch)
+                escaped = false
+            } else if ch == "\\" {
+                escaped = true
+            } else {
+                out.append(ch)
+            }
+        }
+        if escaped { out.append("\\") }
+        return out
     }
 
     func status(_ folder: String) async throws -> (messages: Int, unseen: Int) {
         let responses = try await run("STATUS \(Self.quote(folder)) (MESSAGES UNSEEN)")
+        return Self.parseStatus(from: responses)
+    }
+
+    static func parseStatus(from responses: [ImapResponse]) -> (messages: Int, unseen: Int) {
         var messages = 0, unseen = 0
         for r in responses {
             let t = r.text.uppercased()
-            if let n = Self.number(after: "MESSAGES", in: t) { messages = n }
-            if let n = Self.number(after: "UNSEEN", in: t) { unseen = n }
+            guard t.hasPrefix("* STATUS ") else { continue }
+            let scope: String
+            if let open = t.lastIndex(of: "("), let close = t[open...].firstIndex(of: ")") {
+                scope = String(t[t.index(after: open)..<close])
+            } else {
+                scope = t
+            }
+            if let n = Self.number(after: "MESSAGES", in: scope) { messages = n }
+            if let n = Self.number(after: "UNSEEN", in: scope) { unseen = n }
         }
         return (messages, unseen)
     }

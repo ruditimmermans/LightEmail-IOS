@@ -49,6 +49,7 @@ final class MailService: ObservableObject {
     @Published var currentFolder = "INBOX"
     @Published var emails: [EmailMessage] = []
     @Published var isLoading = false
+    @Published private(set) var isRefreshingFolders = false
     @Published var errorMessage: String?
     @Published var pendingMailto: MailtoDraft?
     @Published var contacts: [Contact] = []
@@ -73,6 +74,9 @@ final class MailService: ObservableObject {
     private var activeInboxSyncTask: Task<InboxSyncResult, Never>?
     private var activeInboxSyncGeneration: UInt64 = 0
     private var inboxSyncPending = false
+    private var activeFolderRefreshTask: Task<Void, Never>?
+    private var folderRefreshGeneration: UInt64 = 0
+    private var folderRefreshShouldShowErrors = false
     private var hasActivatedOnce = false
     private var serverSupportsIdle: Bool?
     private let backgroundTaskGuard = BackgroundTaskGuard()
@@ -146,6 +150,11 @@ final class MailService: ObservableObject {
         BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.refreshTaskId2)
         BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.processingTaskId)
         resetActiveSyncTask()
+        folderRefreshGeneration &+= 1
+        activeFolderRefreshTask?.cancel()
+        activeFolderRefreshTask = nil
+        folderRefreshShouldShowErrors = false
+        isRefreshingFolders = false
         backgroundRefreshLastAttempt = nil
         backgroundRefreshLastOutcome = nil
         backgroundRefreshLastSubmitError = nil
@@ -169,32 +178,54 @@ final class MailService: ObservableObject {
 
     // MARK: Folders
 
-    func refreshFolders() async {
-        do {
-            let result: ([FolderInfo], [String: [String]]) = try await withImap { c in
-                let listed = try await c.listFolders()
-                var infos: [FolderInfo] = []
-                var attrs: [String: [String]] = [:]
-                for f in listed {
-                    let st = (try? await c.status(f.name)) ?? (0, 0)
-                    infos.append(FolderInfo(name: f.name, messageCount: st.0, unreadCount: st.1))
-                    attrs[f.name] = f.attributes
+    func refreshFolders(showErrors: Bool = true) async {
+        guard settings.isConfigured else { return }
+        if showErrors { folderRefreshShouldShowErrors = true }
+        if let existing = activeFolderRefreshTask {
+            await existing.value
+            return
+        }
+        folderRefreshGeneration &+= 1
+        let generation = folderRefreshGeneration
+        isRefreshingFolders = true
+        let task = Task<Void, Never> { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let result: ([FolderInfo], [String: [String]]) = try await self.withImap { c in
+                    let listed = try await c.listFolders()
+                    var infos: [FolderInfo] = []
+                    var attrs: [String: [String]] = [:]
+                    for f in listed {
+                        let st = (try? await c.status(f.name)) ?? (0, 0)
+                        infos.append(FolderInfo(name: f.name, messageCount: st.0, unreadCount: st.1))
+                        attrs[f.name] = f.attributes
+                    }
+                    return (infos, attrs)
                 }
-                return (infos, attrs)
+                guard self.folderRefreshGeneration == generation, !Task.isCancelled else { return }
+                var sorted = result.0
+                sorted.sort { a, b in
+                    if a.name.uppercased() == "INBOX" { return true }
+                    if b.name.uppercased() == "INBOX" { return false }
+                    return a.displayName.localizedCaseInsensitiveCompare(b.displayName) == .orderedAscending
+                }
+                self.folders = sorted
+                self.folderAttributes = result.1
+                LocalStore.save(self.folders, name: "folders.json")
+                LocalStore.save(self.folderAttributes, name: "folderAttributes.json")
+                self.updateAppBadge()
+            } catch {
+                if self.folderRefreshGeneration == generation, !Task.isCancelled, self.folderRefreshShouldShowErrors {
+                    self.errorMessage = error.localizedDescription
+                }
             }
-            var sorted = result.0
-            sorted.sort { a, b in
-                if a.name.uppercased() == "INBOX" { return true }
-                if b.name.uppercased() == "INBOX" { return false }
-                return a.displayName.localizedCaseInsensitiveCompare(b.displayName) == .orderedAscending
-            }
-            folders = sorted
-            folderAttributes = result.1
-            LocalStore.save(folders, name: "folders.json")
-            LocalStore.save(folderAttributes, name: "folderAttributes.json")
-            updateAppBadge()
-        } catch {
-            errorMessage = error.localizedDescription
+        }
+        activeFolderRefreshTask = task
+        await task.value
+        if folderRefreshGeneration == generation {
+            activeFolderRefreshTask = nil
+            folderRefreshShouldShowErrors = false
+            isRefreshingFolders = false
         }
     }
 
@@ -530,10 +561,12 @@ final class MailService: ObservableObject {
         if shouldSyncOnResume && settings.isConfigured {
             Task { [weak self] in
                 guard let self else { return }
+                async let foldersRefresh: Void = self.refreshFolders(showErrors: false)
                 await self.syncInbox()
                 if self.currentFolder.uppercased() != "INBOX" {
                     await self.refreshEmails(showLoading: false)
                 }
+                await foldersRefresh
             }
         }
     }

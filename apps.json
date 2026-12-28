@@ -16,7 +16,7 @@
       "bundleIdentifier": "com.light.lightemail",
       "developerName": "Rudi Timmermans",
       "subtitle": "Minimalistic, privacy-friendly IMAP/SMTP email client",
-      "localizedDescription": "A Free Software, minimalistic and privacy-friendly IMAP/SMTP email app for iOS.\n\nFeatures:\n• Single IMAP/SMTP account (IMAP over TLS on port 993, SMTP over TLS or STARTTLS)\n• Local address book with optional import from iOS Contacts\n• Privacy-first HTML email viewer (scripts disabled, remote content blocked)\n• Low data usage and battery friendly (headers synced first, bodies fetched on open)\n• Folder management, search, unread filter, attachments, calendar invitations, and signatures\n• Face ID / Touch ID / passcode lock on launch and return from background\n• Password stored in the iOS Keychain; no ads, analytics, or tracking\n• Themes (system, light, dark, true-black, Posteo-green accent) and English, German, and Dutch translations",
+      "localizedDescription": "A Free Software, minimalistic and privacy-friendly IMAP/SMTP email app for iOS.\n\nFeatures:\n• Single IMAP/SMTP account (IMAP over TLS on port 993, SMTP over TLS or STARTTLS)\n• Local address book with optional import from iOS Contacts\n• Privacy-first HTML email viewer (scripts disabled, remote content blocked)\n• Low data usage and battery friendly (headers synced first, bodies fetched on open)\n• Folder management, search, unread filter, attachments, calendar invitations, and signatures\n• Home Screen and Lock Screen widgets with optional preview hiding\n• Face ID / Touch ID / passcode lock on launch and return from background\n• Password stored in the iOS Keychain; no ads, analytics, or tracking\n• Themes (system, light, dark, true-black, Posteo-green accent) and English, German, and Dutch translations",
       "iconURL": "https://raw.githubusercontent.com/ruditimmermans/LightEmail-IOS/main/LightEmail/Assets.xcassets/AppIcon.appiconset/AppIcon.png",
       "tintColor": "#007AFF",
       "category": "utilities",
@@ -34,7 +34,9 @@
         }
       ],
       "appPermissions": {
-        "entitlements": [],
+        "entitlements": [
+          "com.apple.security.application-groups"
+        ],
         "privacy": {
           "NSContactsUsageDescription": "Retrieve email addresses from your contacts for composing emails and your address book.",
           "NSFaceIDUsageDescription": "Unlock Light Mail with Face ID."

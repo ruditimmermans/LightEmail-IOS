@@ -64,6 +64,7 @@ jobs:
         run: |
           mkdir Payload
           cp -R build/Build/Products/Release-iphoneos/LightMail.app Payload/
+          test -d Payload/LightMail.app/PlugIns/LightMailWidget.appex
           zip -qry LightMail.ipa Payload
 
       - uses: actions/upload-artifact@v7
@@ -78,18 +79,27 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          APP_VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" Payload/LightMail.app/Info.plist)
+          BUILD_VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" Payload/LightMail.app/Info.plist)
           if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
             TAG="${GITHUB_REF_NAME}"
+            if [[ "$TAG" == *"$APP_VERSION"* ]]; then
+              RELEASE_TITLE="Light Mail ${TAG}"
+            else
+              RELEASE_TITLE="Light Mail v${APP_VERSION} (${TAG})"
+            fi
             if gh release view "$TAG" >/dev/null 2>&1; then
               gh release upload "$TAG" LightMail.ipa --clobber
+              gh release edit "$TAG" --title "$RELEASE_TITLE"
             else
               gh release create "$TAG" LightMail.ipa \
-                --title "Light Mail ${TAG}" \
+                --title "$RELEASE_TITLE" \
                 --generate-notes
             fi
-            NOTES=$(gh release view "$TAG" --json body --jq '.body' 2>/dev/null || echo "Light Mail ${TAG}")
+            NOTES=$(gh release view "$TAG" --json body --jq '.body' 2>/dev/null || echo "$RELEASE_TITLE")
           else
             TAG="latest"
+            RELEASE_TITLE="Light Mail v${APP_VERSION} (Latest)"
             SHORT_SHA="${GITHUB_SHA:0:7}"
             PREV_SHA=""
             if gh release view "$TAG" >/dev/null 2>&1; then
@@ -116,7 +126,7 @@ jobs:
               CHANGES=$(git log -n 1 --pretty=format:"- %s (\`%h\`)" "${GITHUB_SHA}")
             fi
 
-            NOTES="Latest automated build from \`main\` (commit \`${SHORT_SHA}\`)."
+            NOTES="Light Mail v${APP_VERSION} (build ${BUILD_VERSION}) — latest automated build from \`main\` (commit \`${SHORT_SHA}\`)."
             if [[ -n "${CHANGES}" ]]; then
               NOTES="${NOTES}"$'\n\n'"### Changes"$'\n'"${CHANGES}"
             fi
@@ -127,16 +137,17 @@ jobs:
             if gh release view "$TAG" >/dev/null 2>&1; then
               gh api "repos/${GITHUB_REPOSITORY}/git/refs/tags/${TAG}" -X PATCH -f sha="${GITHUB_SHA}" -F force=true
               gh release upload "$TAG" LightMail.ipa --clobber
-              gh release edit "$TAG" --title "Light Mail (Latest)" --notes "$NOTES"
+              gh release edit "$TAG" --title "$RELEASE_TITLE" --notes "$NOTES"
             else
               gh release create "$TAG" LightMail.ipa \
                 --target "${GITHUB_SHA}" \
-                --title "Light Mail (Latest)" \
+                --title "$RELEASE_TITLE" \
                 --notes "$NOTES"
             fi
           fi
 
           echo "RELEASE_TAG=${TAG}" >> "$GITHUB_ENV"
+          echo "APP_VERSION=${APP_VERSION}" >> "$GITHUB_ENV"
           printf '%s' "$NOTES" > /tmp/release-notes.txt
 
       - name: Update AltStore / BariStore source (apps.json)
@@ -220,7 +231,7 @@ jobs:
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git add apps.json
-            git commit -m "Update apps.json for Light Mail (${RELEASE_TAG}) [skip ci]"
+            git commit -m "Update apps.json for Light Mail v${APP_VERSION} (${RELEASE_TAG}) [skip ci]"
             git pull --rebase origin main
             git push origin HEAD:main
           fi

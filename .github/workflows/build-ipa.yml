@@ -5,7 +5,14 @@ on:
     inputs:
       runner:
         description: Runner label
-        default: macos-15-intel
+        type: choice
+        default: macos-15
+        options:
+          - macos-15
+          - macos-latest
+          - macos-26
+          - macos-15-intel
+          - macos-26-intel
   push:
     branches:
       - main
@@ -22,7 +29,7 @@ concurrency:
 
 jobs:
   build:
-    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
+    runs-on: ${{ inputs.runner || 'macos-15' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7

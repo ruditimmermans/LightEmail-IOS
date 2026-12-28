@@ -87,6 +87,7 @@ jobs:
                 --title "Light Mail ${TAG}" \
                 --generate-notes
             fi
+            NOTES=$(gh release view "$TAG" --json body --jq '.body' 2>/dev/null || echo "Light Mail ${TAG}")
           else
             TAG="latest"
             SHORT_SHA="${GITHUB_SHA:0:7}"
@@ -133,6 +134,95 @@ jobs:
                 --title "Light Mail (Latest)" \
                 --notes "$NOTES"
             fi
+          fi
+
+          echo "RELEASE_TAG=${TAG}" >> "$GITHUB_ENV"
+          printf '%s' "$NOTES" > /tmp/release-notes.txt
+
+      - name: Update AltStore / BariStore source (apps.json)
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            git fetch origin main
+            git checkout -B main origin/main
+          fi
+
+          python3 - <<'PY'
+          import datetime
+          import hashlib
+          import json
+          import os
+          import plistlib
+
+          with open("Payload/LightMail.app/Info.plist", "rb") as f:
+              info = plistlib.load(f)
+
+          ipa_path = "LightMail.ipa"
+          size = os.path.getsize(ipa_path)
+          h = hashlib.sha256()
+          with open(ipa_path, "rb") as f:
+              for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                  h.update(chunk)
+          sha256 = h.hexdigest()
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          tag = os.environ["RELEASE_TAG"]
+          download_url = f"https://github.com/{repo}/releases/download/{tag}/LightMail.ipa"
+          date = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+          notes = ""
+          if os.path.exists("/tmp/release-notes.txt"):
+              with open("/tmp/release-notes.txt", "r", encoding="utf-8") as f:
+                  notes = f.read().strip()
+
+          version = str(info.get("CFBundleShortVersionString", "1.0"))
+          build_version = str(info.get("CFBundleVersion", "1"))
+          min_os = str(info.get("MinimumOSVersion", "17.0"))
+
+          entry = {
+              "version": version,
+              "buildVersion": build_version,
+              "date": date,
+              "localizedDescription": notes or f"Light Mail {version}",
+              "downloadURL": download_url,
+              "size": size,
+              "sha256": sha256,
+              "minOSVersion": min_os,
+          }
+
+          with open("apps.json", "r", encoding="utf-8") as f:
+              source = json.load(f)
+
+          app = source["apps"][0]
+          versions = [
+              v for v in app.get("versions", [])
+              if v.get("downloadURL") != download_url
+              and not (v.get("version") == version and str(v.get("buildVersion", "")) == build_version)
+          ]
+          versions.insert(0, entry)
+          app["versions"] = versions[:20]
+
+          privacy = {
+              k: str(v) for k, v in info.items()
+              if isinstance(k, str) and k.startswith("NS") and k.endswith("UsageDescription")
+          }
+          app.setdefault("appPermissions", {"entitlements": [], "privacy": {}})["privacy"] = privacy
+
+          with open("apps.json", "w", encoding="utf-8") as f:
+              json.dump(source, f, indent=2, ensure_ascii=False)
+              f.write("\n")
+          PY
+
+          if ! git diff --quiet -- apps.json; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add apps.json
+            git commit -m "Update apps.json for Light Mail (${RELEASE_TAG}) [skip ci]"
+            git pull --rebase origin main
+            git push origin HEAD:main
           fi
 
       - uses: actions/upload-artifact@v7

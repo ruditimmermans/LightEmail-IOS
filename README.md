@@ -48,6 +48,14 @@ https://raw.githubusercontent.com/ruditimmermans/LightEmail-IOS/main/apps.json
 
 Install [BariStore](https://barismd.github.io/BariStore/), then download the latest release from the [Releases](https://github.com/ruditimmermans/LightEmail-IOS/releases) section and install this `.ipa` file via BariStore.
 
+### Widgets when Sideloading
+
+To use the Home Screen and Lock Screen widgets when installing via BariStore, AltStore, or SideStore:
+
+* Keep app extensions enabled (**Remove extensions** must be **OFF**).
+* Give the widget extension its own App ID (**Use main profile** must be **OFF** in BariStore/SideStore — this is enabled by default for free Apple IDs and prevents iOS from listing the widget; keeping it off uses 2 App IDs total for Light Mail).
+* After installing or updating, open Light Mail once and reboot your device if Light Mail does not immediately appear in the iOS Widget Gallery.
+
 ## License
 
 [![GNU General Public License version 3](https://www.gnu.org/graphics/gplv3-127x51.png)](https://github.com/ruditimmermans/LightEmail/blob/main/LICENSE)

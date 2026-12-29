@@ -161,3 +161,14 @@
 "Sent as an inline image at the end of your signature. Emails with a photo signature are sent in HTML format with a plain-text fallback." = "Wordt als inline afbeelding aan het einde van je handtekening verzonden. E-mails met een fotohandtekening worden in HTML-formaat met een platte-tekstversie verzonden.";
 "Show email previews in widget" = "E-mailvoorbeelden tonen in widget";
 "When turned off, Home Screen and Lock Screen widgets only display your unread count." = "Indien uitgeschakeld tonen widgets op het beginscherm en toegangsscherm alleen het aantal ongelezen berichten.";
+"Provider" = "Provider";
+"Email Provider" = "E-mailprovider";
+"Custom" = "Aangepast";
+"Select a provider to fill in IMAP and SMTP settings automatically, or choose Custom to enter your own server details." = "Kies een provider om de IMAP- en SMTP-instellingen automatisch in te vullen, of kies Aangepast om je eigen servergegevens in te voeren.";
+"Requires IMAP enabled in Gmail and a Google App Password (with 2-Step Verification enabled)." = "Vereist IMAP ingeschakeld in Gmail en een Google-app-wachtwoord (met tweestapsverificatie ingeschakeld).";
+"Requires a paid Mailfence plan with IMAP/SMTP enabled. Use a service-specific password if 2FA is enabled." = "Vereist een betaald Mailfence-abonnement met IMAP/SMTP ingeschakeld. Gebruik een servicespecifiek wachtwoord als 2FA actief is.";
+"Requires an App-Specific Password created in your Apple Account settings." = "Vereist een app-specifiek wachtwoord uit je Apple Account-instellingen.";
+"Requires an app password created in your Fastmail settings." = "Vereist een app-wachtwoord uit je Fastmail-instellingen.";
+"Enable IMAP/SMTP access in your GMX webmail settings first." = "Schakel eerst IMAP/SMTP-toegang in via je GMX-webmailinstellingen.";
+"Enable IMAP/SMTP access in your WEB.DE webmail settings first." = "Schakel eerst IMAP/SMTP-toegang in via je WEB.DE-webmailinstellingen.";
+"Requires a Yahoo App Password created in your account security settings." = "Vereist een Yahoo-app-wachtwoord uit de beveiligingsinstellingen van je account.";

@@ -6,7 +6,7 @@ on:
       runner:
         description: Runner label
         type: choice
-        default: macos-15
+        default: macos-26-intel
         options:
           - macos-15
           - macos-latest

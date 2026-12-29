@@ -18,6 +18,8 @@ struct AccountSetupView: View {
     @Environment(\.dismiss) private var dismiss
     let isFirstRun: Bool
 
+    @State private var selectedProvider: EmailProvider?
+    @State private var autoDetectedProvider = false
     @State private var email = ""
     @State private var password = ""
     @State private var imapHost = ""
@@ -33,6 +35,22 @@ struct AccountSetupView: View {
 
     var body: some View {
         Form {
+            Section {
+                Picker("Email Provider", selection: providerBinding) {
+                    Text("Custom").tag(Optional<EmailProvider>.none)
+                    ForEach(EmailProvider.presets) { provider in
+                        Text(provider.name).tag(Optional(provider))
+                    }
+                }
+            } header: {
+                Text("Provider")
+            } footer: {
+                if let note = selectedProvider?.setupNote {
+                    Text(LocalizedStringKey(note))
+                } else {
+                    Text("Select a provider to fill in IMAP and SMTP settings automatically, or choose Custom to enter your own server details.")
+                }
+            }
             Section("IMAP Settings") {
                 TextField("Email", text: $email)
                     .keyboardType(.emailAddress).textContentType(.username)
@@ -91,6 +109,74 @@ struct AccountSetupView: View {
             smtpSecurity = a.smtpSecurity
             senderName = a.senderName
             password = settings.password
+            selectedProvider = EmailProvider.matching(account: a)
+            autoDetectedProvider = false
+        }
+        .onChange(of: email) { _, newValue in
+            autoDetectProviderIfAppropriate(for: newValue)
+        }
+        .onChange(of: imapHost) { _, _ in handleServerSettingsChanged() }
+        .onChange(of: imapPort) { _, _ in handleServerSettingsChanged() }
+        .onChange(of: imapSecurity) { _, _ in handleServerSettingsChanged() }
+        .onChange(of: smtpHost) { _, _ in handleServerSettingsChanged() }
+        .onChange(of: smtpPort) { _, _ in handleServerSettingsChanged() }
+        .onChange(of: smtpSecurity) { _, _ in handleServerSettingsChanged() }
+    }
+
+    private var providerBinding: Binding<EmailProvider?> {
+        Binding(
+            get: { selectedProvider },
+            set: { provider in
+                if let provider {
+                    applyProvider(provider, autoDetected: false)
+                } else {
+                    selectedProvider = nil
+                    autoDetectedProvider = false
+                }
+            }
+        )
+    }
+
+    private func applyProvider(_ provider: EmailProvider, autoDetected: Bool) {
+        selectedProvider = provider
+        autoDetectedProvider = autoDetected
+        imapHost = provider.imapHost
+        imapPort = String(provider.imapPort)
+        imapSecurity = provider.imapSecurity
+        smtpHost = provider.smtpHost
+        smtpPort = String(provider.smtpPort)
+        smtpSecurity = provider.smtpSecurity
+    }
+
+    private func autoDetectProviderIfAppropriate(for emailAddress: String) {
+        let canAutoFill = (imapHost.trimmingCharacters(in: .whitespaces).isEmpty
+                           && smtpHost.trimmingCharacters(in: .whitespaces).isEmpty)
+            || autoDetectedProvider
+        guard canAutoFill, let matched = EmailProvider.matching(email: emailAddress) else { return }
+        if selectedProvider != matched {
+            applyProvider(matched, autoDetected: true)
+        }
+    }
+
+    private func handleServerSettingsChanged() {
+        guard let current = selectedProvider else { return }
+        if !current.matches(
+            imapHost: imapHost,
+            imapPort: imapPort,
+            imapSecurity: imapSecurity,
+            smtpHost: smtpHost,
+            smtpPort: smtpPort,
+            smtpSecurity: smtpSecurity
+        ) {
+            selectedProvider = EmailProvider.matching(
+                imapHost: imapHost,
+                imapPort: imapPort,
+                imapSecurity: imapSecurity,
+                smtpHost: smtpHost,
+                smtpPort: smtpPort,
+                smtpSecurity: smtpSecurity
+            )
+            autoDetectedProvider = false
         }
     }
 

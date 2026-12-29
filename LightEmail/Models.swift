@@ -88,6 +88,259 @@ extension Account {
     }
 }
 
+struct EmailProvider: Identifiable, Hashable {
+    let id: String
+    let name: String
+    let domains: [String]
+    let imapHost: String
+    let imapPort: Int
+    let imapSecurity: SecurityMode
+    let smtpHost: String
+    let smtpPort: Int
+    let smtpSecurity: SecurityMode
+    let setupNote: String?
+
+    static let presets: [EmailProvider] = [
+        EmailProvider(
+            id: "posteo",
+            name: "Posteo",
+            domains: [
+                "posteo.de", "posteo.net", "posteo.org", "posteo.at", "posteo.ch",
+                "posteo.eu", "posteo.nl", "posteo.be", "posteo.uk", "posteo.co.uk",
+                "posteo.me", "posteo.com", "posteo.info", "posteo.fr", "posteo.es",
+                "posteo.it", "posteo.pl", "posteo.se", "posteo.no", "posteo.dk",
+                "posteo.fi", "posteo.ie", "posteo.cz", "posteo.hu", "posteo.gr",
+                "posteo.pt", "posteo.ro", "posteo.lu", "posteo.is", "posteo.li",
+                "posteo.us", "posteo.ca", "posteo.jp"
+            ],
+            imapHost: "posteo.de",
+            imapPort: 993,
+            imapSecurity: .sslTls,
+            smtpHost: "posteo.de",
+            smtpPort: 587,
+            smtpSecurity: .startTls,
+            setupNote: nil
+        ),
+        EmailProvider(
+            id: "gmail",
+            name: "Gmail",
+            domains: ["gmail.com", "googlemail.com"],
+            imapHost: "imap.gmail.com",
+            imapPort: 993,
+            imapSecurity: .sslTls,
+            smtpHost: "smtp.gmail.com",
+            smtpPort: 465,
+            smtpSecurity: .sslTls,
+            setupNote: "Requires IMAP enabled in Gmail and a Google App Password (with 2-Step Verification enabled)."
+        ),
+        EmailProvider(
+            id: "mailfence",
+            name: "Mailfence",
+            domains: ["mailfence.com"],
+            imapHost: "imap.mailfence.com",
+            imapPort: 993,
+            imapSecurity: .sslTls,
+            smtpHost: "smtp.mailfence.com",
+            smtpPort: 465,
+            smtpSecurity: .sslTls,
+            setupNote: "Requires a paid Mailfence plan with IMAP/SMTP enabled. Use a service-specific password if 2FA is enabled."
+        ),
+        EmailProvider(
+            id: "mail_ch",
+            name: "Mail.ch",
+            domains: ["mail.ch"],
+            imapHost: "imap.mail.ch",
+            imapPort: 993,
+            imapSecurity: .sslTls,
+            smtpHost: "smtp.mail.ch",
+            smtpPort: 587,
+            smtpSecurity: .startTls,
+            setupNote: nil
+        ),
+        EmailProvider(
+            id: "mailbox_org",
+            name: "Mailbox.org",
+            domains: ["mailbox.org"],
+            imapHost: "imap.mailbox.org",
+            imapPort: 993,
+            imapSecurity: .sslTls,
+            smtpHost: "smtp.mailbox.org",
+            smtpPort: 465,
+            smtpSecurity: .sslTls,
+            setupNote: nil
+        ),
+        EmailProvider(
+            id: "icloud",
+            name: "iCloud Mail",
+            domains: ["icloud.com", "me.com", "mac.com"],
+            imapHost: "imap.mail.me.com",
+            imapPort: 993,
+            imapSecurity: .sslTls,
+            smtpHost: "smtp.mail.me.com",
+            smtpPort: 587,
+            smtpSecurity: .startTls,
+            setupNote: "Requires an App-Specific Password created in your Apple Account settings."
+        ),
+        EmailProvider(
+            id: "fastmail",
+            name: "Fastmail",
+            domains: [
+                "fastmail.com", "fastmail.fm", "fastmail.org", "fastmail.net",
+                "fastmail.de", "fastmail.nl", "fastmail.co.uk", "fastmail.us"
+            ],
+            imapHost: "imap.fastmail.com",
+            imapPort: 993,
+            imapSecurity: .sslTls,
+            smtpHost: "smtp.fastmail.com",
+            smtpPort: 465,
+            smtpSecurity: .sslTls,
+            setupNote: "Requires an app password created in your Fastmail settings."
+        ),
+        EmailProvider(
+            id: "infomaniak",
+            name: "Infomaniak",
+            domains: ["ik.me", "ikmail.com", "etik.com", "infomaniak.com", "infomaniak.ch"],
+            imapHost: "mail.infomaniak.com",
+            imapPort: 993,
+            imapSecurity: .sslTls,
+            smtpHost: "mail.infomaniak.com",
+            smtpPort: 587,
+            smtpSecurity: .startTls,
+            setupNote: nil
+        ),
+        EmailProvider(
+            id: "gmx_net",
+            name: "GMX (.net / .de / .at / .ch)",
+            domains: ["gmx.net", "gmx.de", "gmx.at", "gmx.ch", "gmx.eu", "gmx.info", "gmx.org"],
+            imapHost: "imap.gmx.net",
+            imapPort: 993,
+            imapSecurity: .sslTls,
+            smtpHost: "mail.gmx.net",
+            smtpPort: 587,
+            smtpSecurity: .startTls,
+            setupNote: "Enable IMAP/SMTP access in your GMX webmail settings first."
+        ),
+        EmailProvider(
+            id: "gmx_com",
+            name: "GMX (.com)",
+            domains: ["gmx.com", "gmx.us", "gmx.co.uk", "gmx.fr", "gmx.es"],
+            imapHost: "imap.gmx.com",
+            imapPort: 993,
+            imapSecurity: .sslTls,
+            smtpHost: "mail.gmx.com",
+            smtpPort: 587,
+            smtpSecurity: .startTls,
+            setupNote: "Enable IMAP/SMTP access in your GMX webmail settings first."
+        ),
+        EmailProvider(
+            id: "web_de",
+            name: "WEB.DE",
+            domains: ["web.de"],
+            imapHost: "imap.web.de",
+            imapPort: 993,
+            imapSecurity: .sslTls,
+            smtpHost: "smtp.web.de",
+            smtpPort: 587,
+            smtpSecurity: .startTls,
+            setupNote: "Enable IMAP/SMTP access in your WEB.DE webmail settings first."
+        ),
+        EmailProvider(
+            id: "yahoo",
+            name: "Yahoo Mail",
+            domains: ["yahoo.com", "yahoo.de", "yahoo.co.uk", "yahoo.fr", "yahoo.nl", "ymail.com"],
+            imapHost: "imap.mail.yahoo.com",
+            imapPort: 993,
+            imapSecurity: .sslTls,
+            smtpHost: "smtp.mail.yahoo.com",
+            smtpPort: 465,
+            smtpSecurity: .sslTls,
+            setupNote: "Requires a Yahoo App Password created in your account security settings."
+        ),
+    ]
+
+    func matches(
+        imapHost: String,
+        imapPort: Int,
+        imapSecurity: SecurityMode,
+        smtpHost: String,
+        smtpPort: Int,
+        smtpSecurity: SecurityMode
+    ) -> Bool {
+        imapHost.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == self.imapHost
+            && imapPort == self.imapPort
+            && imapSecurity == self.imapSecurity
+            && smtpHost.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == self.smtpHost
+            && smtpPort == self.smtpPort
+            && smtpSecurity == self.smtpSecurity
+    }
+
+    func matches(
+        imapHost: String,
+        imapPort: String,
+        imapSecurity: SecurityMode,
+        smtpHost: String,
+        smtpPort: String,
+        smtpSecurity: SecurityMode
+    ) -> Bool {
+        guard let parsedImapPort = Int(imapPort.trimmingCharacters(in: .whitespacesAndNewlines)),
+              let parsedSmtpPort = Int(smtpPort.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+            return false
+        }
+        return matches(
+            imapHost: imapHost,
+            imapPort: parsedImapPort,
+            imapSecurity: imapSecurity,
+            smtpHost: smtpHost,
+            smtpPort: parsedSmtpPort,
+            smtpSecurity: smtpSecurity
+        )
+    }
+
+    func matches(account: Account) -> Bool {
+        matches(
+            imapHost: account.imapHost,
+            imapPort: account.imapPort,
+            imapSecurity: account.imapSecurity,
+            smtpHost: account.smtpHost,
+            smtpPort: account.smtpPort,
+            smtpSecurity: account.smtpSecurity
+        )
+    }
+
+    static func matching(email: String) -> EmailProvider? {
+        let trimmed = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard let atIndex = trimmed.lastIndex(of: "@") else { return nil }
+        let localPart = trimmed[..<atIndex]
+        let domain = String(trimmed[trimmed.index(after: atIndex)...])
+        guard !localPart.isEmpty, !domain.isEmpty else { return nil }
+        return presets.first { $0.domains.contains(domain) }
+    }
+
+    static func matching(account: Account) -> EmailProvider? {
+        presets.first { $0.matches(account: account) }
+    }
+
+    static func matching(
+        imapHost: String,
+        imapPort: String,
+        imapSecurity: SecurityMode,
+        smtpHost: String,
+        smtpPort: String,
+        smtpSecurity: SecurityMode
+    ) -> EmailProvider? {
+        presets.first {
+            $0.matches(
+                imapHost: imapHost,
+                imapPort: imapPort,
+                imapSecurity: imapSecurity,
+                smtpHost: smtpHost,
+                smtpPort: smtpPort,
+                smtpSecurity: smtpSecurity
+            )
+        }
+    }
+}
+
 struct OutgoingAttachment: Identifiable {
     var id = UUID()
     var fileName: String

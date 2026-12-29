@@ -161,3 +161,14 @@
 "Sent as an inline image at the end of your signature. Emails with a photo signature are sent in HTML format with a plain-text fallback." = "Wird als eingebettetes Bild am Ende deiner Signatur gesendet. E-Mails mit Foto-Signatur werden im HTML-Format mit Nur-Text-Fallback gesendet.";
 "Show email previews in widget" = "E-Mail-Vorschauen im Widget anzeigen";
 "When turned off, Home Screen and Lock Screen widgets only display your unread count." = "Wenn deaktiviert, zeigen Widgets auf dem Home- und Sperrbildschirm nur die Anzahl ungelesener Nachrichten an.";
+"Provider" = "Anbieter";
+"Email Provider" = "E-Mail-Anbieter";
+"Custom" = "Benutzerdefiniert";
+"Select a provider to fill in IMAP and SMTP settings automatically, or choose Custom to enter your own server details." = "Wähle einen Anbieter, um IMAP- und SMTP-Einstellungen automatisch auszufüllen, oder wähle „Benutzerdefiniert“ für eigene Serverdaten.";
+"Requires IMAP enabled in Gmail and a Google App Password (with 2-Step Verification enabled)." = "Erfordert aktiviertes IMAP in Gmail und ein Google-App-Passwort (bei aktivierter Bestätigung in zwei Schritten).";
+"Requires a paid Mailfence plan with IMAP/SMTP enabled. Use a service-specific password if 2FA is enabled." = "Erfordert einen kostenpflichtigen Mailfence-Tarif mit aktiviertem IMAP/SMTP. Bei aktivierter 2FA ein dienstspezifisches Passwort verwenden.";
+"Requires an App-Specific Password created in your Apple Account settings." = "Erfordert ein anwendungsspezifisches Passwort aus deinen Apple-Account-Einstellungen.";
+"Requires an app password created in your Fastmail settings." = "Erfordert ein App-Passwort aus deinen Fastmail-Einstellungen.";
+"Enable IMAP/SMTP access in your GMX webmail settings first." = "Aktiviere zuerst den IMAP/SMTP-Zugriff in deinen GMX-Webmail-Einstellungen.";
+"Enable IMAP/SMTP access in your WEB.DE webmail settings first." = "Aktiviere zuerst den IMAP/SMTP-Zugriff in deinen WEB.DE-Webmail-Einstellungen.";
+"Requires a Yahoo App Password created in your account security settings." = "Erfordert ein Yahoo-App-Passwort aus deinen Kontosicherheitseinstellungen.";

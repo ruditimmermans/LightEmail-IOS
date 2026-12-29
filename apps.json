@@ -23,13 +23,13 @@
       "screenshotURLs": [],
       "versions": [
         {
-          "version": "1.8",
-          "buildVersion": "1",
-          "date": "2026-12-28T17:58:55Z",
-          "localizedDescription": "Light Mail v1.8 (build 1) — latest automated build from `main` (commit `6fb7a19`).\n\n### Changes\n- Automatically reconnect when mail server drops connection and bump version to 1.8 (`abea07e`)\n- Update apps.json for Light Mail v1.7 (latest) [skip ci] (`431d382`)\n\n**Full Changelog**: https://github.com/ruditimmermans/LightEmail-IOS/compare/d743fb2...6fb7a19",
+          "version": "1.9",
+          "buildVersion": "9",
+          "date": "2026-12-29T07:50:49Z",
+          "localizedDescription": "Light Mail v1.9 (build 9) — latest automated build from `main` (commit `9642a94`).\n\n### Changes\n- Set Build IPA workflow_dispatch default runner to macos-26-intel (`c3f5d72`)\n- Add email provider presets to account setup and bump version to 1.9 (`2b631ca`)\n- Update apps.json for Light Mail v1.8 (latest) [skip ci] (`1a2ce1f`)\n\n**Full Changelog**: https://github.com/ruditimmermans/LightEmail-IOS/compare/6fb7a19...9642a94",
           "downloadURL": "https://github.com/ruditimmermans/LightEmail-IOS/releases/download/latest/LightMail.ipa",
-          "size": 1703337,
-          "sha256": "3b11b40b0f676d254a7c4636c9e0827ac73292bbca90d89b8e52e18256bab808",
+          "size": 1708045,
+          "sha256": "195ac041cbeb43807f0d949f431bb046c6510cf6160fe601a1de6a309752e721",
           "minOSVersion": "17.0"
         }
       ],

@@ -25,11 +25,11 @@
         {
           "version": "2.0",
           "buildVersion": "10",
-          "date": "2026-12-31T14:10:00Z",
-          "localizedDescription": "Light Mail v2.0 (build 10) — Stability & reliability update.\n\n### Changes\n- Harden IMAP/SMTP protocol handling (non-ASCII literal LOGIN, UIDPLUS single-message expunge, atomic UID MOVE, scaled large-attachment timeouts, SMTP AUTH capability detection & address sanitization)\n- Fix MIME parsing bugs (CRLF header splitting, quoted semicolons, RFC 2231 continuations, multipart boundary prefix overlap, deep nesting cap, header injection sanitization)\n- Fix MailService race conditions and crashes (UIDVALIDITY cache invalidation, duplicate-UID crash, async cache persistence, off-main-thread MIME parsing, out-of-order read/unread toggles, auth error backoff protection)\n- Fix UI & localization issues (HTML zoom on non-English locales, error & Retry state when message load fails, Trash empty confirmation, safe navigation popping, picker cancel handling)",
+          "date": "2026-12-31T14:25:57Z",
+          "localizedDescription": "Light Mail v2.0 (build 10) — latest automated build from `main` (commit `bd10cd1`).\n\n### Changes\n- Improve stability, fix MIME/IMAP/SMTP/UI bugs, and bump version to 2.0 (`0f8ce2c`)\n- Update apps.json for Light Mail v1.9 (latest) [skip ci] (`004d004`)\n\n**Full Changelog**: https://github.com/ruditimmermans/LightEmail-IOS/compare/9642a94...bd10cd1",
           "downloadURL": "https://github.com/ruditimmermans/LightEmail-IOS/releases/download/latest/LightMail.ipa",
-          "size": 0,
-          "sha256": "",
+          "size": 1757312,
+          "sha256": "a7a02d8acb22566b2118236ab3a29bb8a923af2bda1bd78e6ea7435b7ad4d8b2",
           "minOSVersion": "17.0"
         }
       ],

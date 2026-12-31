@@ -6,8 +6,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.9"
-    MARKETING_VERSION: "1.9"
-    CURRENT_PROJECT_VERSION: "9"
+    MARKETING_VERSION: "2.0"
+    CURRENT_PROJECT_VERSION: "10"
     CODE_SIGN_IDENTITY: "-"
     CODE_SIGNING_REQUIRED: "NO"
   configs:
@@ -128,6 +128,7 @@ targets:
       - LightEmail/Mail/Mime.swift
       - LightEmail/Models.swift
       - LightEmail/Mail/ImapClient.swift
+      - LightEmail/Mail/SmtpClient.swift
       - LightEmail/Mail/MailConnection.swift
       - LightEmail/WidgetShared.swift
     dependencies:

@@ -160,15 +160,23 @@ final class AppSettings: ObservableObject {
     }
 
     func apply(_ b: Backup) {
-        account = b.account
+        var cleanAccount = b.account
+        if !(1...65535).contains(cleanAccount.imapPort) {
+            cleanAccount.imapPort = cleanAccount.imapSecurity == .sslTls ? 993 : 143
+        }
+        if !(1...65535).contains(cleanAccount.smtpPort) {
+            cleanAccount.smtpPort = cleanAccount.smtpSecurity == .sslTls ? 465 : 587
+        }
+        account = cleanAccount
         themeMode = ThemeMode(rawValue: b.themeMode) ?? .system
         blackMode = b.blackMode
         useColorMode = b.useColorMode
-        textSize = b.textSize
-        headerTextSize = b.headerTextSize
+        textSize = min(max(b.textSize.isFinite ? b.textSize : 16, 12), 28)
+        headerTextSize = min(max(b.headerTextSize.isFinite ? b.headerTextSize : 18, 12), 30)
         signature = b.signature
         usePhotoSignature = b.usePhotoSignature ?? false
-        signaturePhotoWidth = b.signaturePhotoWidth ?? 200
+        let width = b.signaturePhotoWidth ?? 200
+        signaturePhotoWidth = min(max(width.isFinite ? width : 200, 80), 400)
         showWidgetPreviews = b.showWidgetPreviews ?? true
         setSignatureImage(b.signatureImage)
     }
@@ -227,8 +235,11 @@ enum SignatureImageProcessor {
 
 /// Simple JSON persistence in Application Support (the local message cache and address book).
 struct LocalStore {
+    private static let ioQueue = DispatchQueue(label: "com.light.lightemail.localstore", qos: .utility)
+
     private static var directory: URL = {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
         let dir = base.appendingPathComponent("LightEmail", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         try? FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: dir.path)
@@ -236,23 +247,42 @@ struct LocalStore {
     }()
 
     static func load<T: Decodable>(_ type: T.Type, name: String) -> T? {
-        guard let data = try? Data(contentsOf: directory.appendingPathComponent(name)) else { return nil }
-        return try? JSONDecoder().decode(T.self, from: data)
+        ioQueue.sync {
+            guard let data = try? Data(contentsOf: directory.appendingPathComponent(name)) else { return nil }
+            return try? JSONDecoder().decode(T.self, from: data)
+        }
     }
 
     static func save<T: Encodable>(_ value: T, name: String) {
-        guard let data = try? JSONEncoder().encode(value) else { return }
-        try? data.write(to: directory.appendingPathComponent(name),
-                        options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        ioQueue.sync {
+            guard let data = try? JSONEncoder().encode(value) else { return }
+            try? data.write(to: directory.appendingPathComponent(name),
+                            options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        }
+    }
+
+    static func saveAsync<T: Encodable & Sendable>(_ value: T, name: String) {
+        ioQueue.async {
+            guard let data = try? JSONEncoder().encode(value) else { return }
+            try? data.write(to: directory.appendingPathComponent(name),
+                            options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        }
     }
 
     static func remove(name: String) {
-        try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))
+        ioQueue.sync {
+            try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))
+        }
     }
 
     static var attachmentsDirectory: URL {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("attachments", isDirectory: true)
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
+    }
+
+    static func clearAttachmentsDirectory() {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("attachments", isDirectory: true)
+        try? FileManager.default.removeItem(at: url)
     }
 }

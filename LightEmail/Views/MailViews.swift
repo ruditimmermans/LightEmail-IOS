@@ -157,12 +157,14 @@ struct EmailListView: View {
     @State private var search = ""
     @State private var unreadOnly = false
     @State private var movingEmail: EmailMessage?
+    @State private var confirmEmptyTrash = false
 
     private var visible: [EmailMessage] {
-        service.emails.filter { m in
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        return service.emails.filter { m in
             (!unreadOnly || !m.isRead) &&
-            (search.isEmpty || m.subject.localizedCaseInsensitiveContains(search) ||
-             m.sender.localizedCaseInsensitiveContains(search) || m.text.localizedCaseInsensitiveContains(search))
+            (query.isEmpty || m.subject.localizedCaseInsensitiveContains(query) ||
+             m.sender.localizedCaseInsensitiveContains(query) || m.text.localizedCaseInsensitiveContains(query))
         }
     }
 
@@ -222,7 +224,7 @@ struct EmailListView: View {
                         Label("Refresh", systemImage: "arrow.clockwise")
                     }
                     if service.isCurrentFolderTrash() {
-                        Button(role: .destructive) { Task { await service.emptyTrash() } } label: {
+                        Button(role: .destructive) { confirmEmptyTrash = true } label: {
                             Label("Empty Trash", systemImage: "trash.slash")
                         }
                     }
@@ -231,6 +233,11 @@ struct EmailListView: View {
                     Image(systemName: "square.and.pencil")
                 }
             }
+        }
+        .confirmationDialog("Empty Trash", isPresented: $confirmEmptyTrash, titleVisibility: .visible) {
+            Button("Empty Trash", role: .destructive) { Task { await service.emptyTrash() } }
+        } message: {
+            Text("Permanently delete all emails in Trash?")
         }
         .confirmationDialog("Select Folder", isPresented: Binding(get: { movingEmail != nil },
                                                                    set: { if !$0 { movingEmail = nil } }),
@@ -300,6 +307,8 @@ struct EmailDetailView: View {
     @State private var showMove = false
     @State private var showPickContactToAdd = false
     @State private var contactEditorRequest: ContactEditorRequest?
+    @State private var loadFailed = false
+    @State private var isModifying = false
 
     private var senderAddress: ParsedEmailAddress? {
         MimeText.parsedAddresses(in: email.sender).first
@@ -331,7 +340,20 @@ struct EmailDetailView: View {
                 header
                 Divider()
                 if !email.contentLoaded {
-                    ProgressView().frame(maxWidth: .infinity)
+                    if loadFailed {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text(email.text)
+                                .font(.system(size: settings.textSize))
+                                .foregroundStyle(.secondary)
+                            Button("Retry") {
+                                Task { await loadEmailContent() }
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    } else {
+                        ProgressView().frame(maxWidth: .infinity)
+                    }
                 } else if let html = email.html {
                     HTMLView(html: html, textSize: settings.textSize)
                         .frame(minHeight: 400)
@@ -367,18 +389,32 @@ struct EmailDetailView: View {
                         Label("Mark Unread", systemImage: "envelope.badge")
                     }
                     Button { showMove = true } label: { Label("Move to Folder", systemImage: "folder") }
+                        .disabled(isModifying)
                     Button(role: .destructive) { confirmDelete = true } label: { Label("Delete", systemImage: "trash") }
+                        .disabled(isModifying)
                 } label: { Image(systemName: "ellipsis.circle") }
             }
         }
         .confirmationDialog("Delete", isPresented: $confirmDelete) {
             Button("Delete", role: .destructive) {
-                Task { await service.delete(email); path.removeAll() }
+                Task {
+                    isModifying = true
+                    let ok = await service.delete(email)
+                    isModifying = false
+                    if ok { popIfCurrentEmail() }
+                }
             }
         }
         .confirmationDialog("Select Folder", isPresented: $showMove, titleVisibility: .visible) {
             ForEach(service.folders.filter { $0.name != email.folder }) { f in
-                Button(f.displayName) { Task { await service.move(email, to: f.name); path.removeAll() } }
+                Button(f.displayName) {
+                    Task {
+                        isModifying = true
+                        let ok = await service.move(email, to: f.name)
+                        isModifying = false
+                        if ok { popIfCurrentEmail() }
+                    }
+                }
             }
         }
         .confirmationDialog("Add to Address Book", isPresented: $showPickContactToAdd, titleVisibility: .visible) {
@@ -392,7 +428,20 @@ struct EmailDetailView: View {
             ContactEditor(contact: req.existing, initialName: req.name, initialEmail: req.email)
         }
         .quickLookPreview($previewURL)
-        .task { email = await service.loadContent(email) }
+        .task { await loadEmailContent() }
+    }
+
+    private func loadEmailContent() async {
+        loadFailed = false
+        let result = await service.loadContentWithStatus(email)
+        email = result.message
+        loadFailed = !result.succeeded && !result.message.contentLoaded
+    }
+
+    private func popIfCurrentEmail() {
+        if case .email(let current) = path.last, current.id == email.id {
+            path.removeLast()
+        }
     }
 
     private func openContactEditor(for candidate: ParsedEmailAddress) {
@@ -454,6 +503,7 @@ struct EmailDetailView: View {
                         if downloading == att.id { ProgressView() }
                     }
                 }
+                .disabled(downloading != nil)
                 .foregroundStyle(.primary)
             }
         }
@@ -467,9 +517,17 @@ struct EmailDetailView: View {
     }
 
     private func quoted() -> (marker: String, block: String) {
-        let when = email.date?.formatted(date: .abbreviated, time: .shortened) ?? ""
-        let marker = "\n\nOn \(when), \(email.sender) wrote:\n"
-        let body = email.text.split(separator: "\n", omittingEmptySubsequences: false).map { "> \($0)" }.joined(separator: "\n")
+        let marker: String
+        if let date = email.date {
+            let when = date.formatted(date: .abbreviated, time: .shortened)
+            marker = "\n\nOn \(when), \(email.sender) wrote:\n"
+        } else {
+            marker = "\n\n\(email.sender) wrote:\n"
+        }
+        let normalized = email.text
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        let body = normalized.split(separator: "\n", omittingEmptySubsequences: false).map { "> \($0)" }.joined(separator: "\n")
         return (marker, marker + body)
     }
 
@@ -477,9 +535,11 @@ struct EmailDetailView: View {
         var draft = ComposeDraft(title: "Reply")
         draft.to = email.replyTo ?? email.sender
         if all {
-            let me = settings.account.email.lowercased()
+            let me = settings.account.email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            var seen = Set(MimeText.addresses(in: draft.to).map { $0.lowercased() })
+            if !me.isEmpty { seen.insert(me) }
             let others = (MimeText.addresses(in: email.to ?? "") + MimeText.addresses(in: email.cc ?? ""))
-                .filter { $0.lowercased() != me }
+                .filter { seen.insert($0.lowercased()).inserted }
             draft.cc = others.joined(separator: ", ")
         }
         draft.subject = email.subject.lowercased().hasPrefix("re:") ? email.subject : "Re: \(email.subject)"

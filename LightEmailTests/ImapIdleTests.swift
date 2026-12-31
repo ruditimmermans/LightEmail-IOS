@@ -186,4 +186,62 @@ final class ImapIdleTests: XCTestCase {
         XCTAssertEqual(status.messages, 42)
         XCTAssertEqual(status.unseen, 5)
     }
+
+    func testCanQuoteRejectsNonAsciiAndControlChars() {
+        XCTAssertTrue(ImapClient.canQuote("user@example.com"))
+        XCTAssertTrue(ImapClient.canQuote("p@ss\"word\\123"))
+        XCTAssertFalse(ImapClient.canQuote("pässwörd"))
+        XCTAssertFalse(ImapClient.canQuote("line1\nline2"))
+        XCTAssertFalse(ImapClient.canQuote("line1\rline2"))
+    }
+
+    func testParseSummaryHandlesTrailingUidAndIgnoresPartialKeyMatches() {
+        let response = ImapResponse(
+            segments: [
+                "* 7 FETCH (X-UUID 999 BODY[HEADER.FIELDS (FROM SUBJECT)] ",
+                " uid 42 flags (\\Seen \\Flagged))"
+            ],
+            literals: [Data("From: Alice <a@example.com>\r\nSubject: Hi\r\n\r\n".utf8)]
+        )
+        let summary = ImapClient.parseSummary(response)
+        XCTAssertEqual(summary?.uid, 42)
+        XCTAssertEqual(summary?.flags, ["\\Seen", "\\Flagged"])
+        XCTAssertEqual(summary?.headers["subject"], "Hi")
+    }
+
+    func testSpecialFolderDetectsAttributesAndDecodedLocalizedNames() {
+        let names = ["INBOX", "Gel&APY-schte", "Verzonden", "Drafts"]
+        XCTAssertEqual(ImapFolders.special("trash", attributes: [:], names: names), "Gel&APY-schte")
+        XCTAssertEqual(ImapFolders.special("sent", attributes: [:], names: names), "Verzonden")
+        XCTAssertEqual(
+            ImapFolders.special("trash", attributes: ["Papierkorb": ["\\trash"]], names: ["INBOX", "Deleted", "Papierkorb"]),
+            "Papierkorb"
+        )
+    }
+
+    func testMailConnectionWriteTimeoutAndErrorClassification() {
+        XCTAssertEqual(MailConnection.writeTimeout(for: 1024, base: 20), 20)
+        XCTAssertGreaterThan(MailConnection.writeTimeout(for: 10 * 1024 * 1024, base: 20), 300)
+
+        XCTAssertTrue(MailConnection.isAuthenticationError(MailError("NO [AUTHENTICATIONFAILED] Bad password")))
+        XCTAssertFalse(MailConnection.isAuthenticationError(MailError("NO Temporary server failure")))
+
+        let wrappedTimeout = NSError(domain: "Test", code: 1, userInfo: [NSUnderlyingErrorKey: URLError(.timedOut)])
+        XCTAssertTrue(MailConnection.isTimeout(wrappedTimeout))
+    }
+
+    func testSmtpAddressSanitizationDotStuffingAndAuthParsing() throws {
+        XCTAssertEqual(try SmtpClient.sanitizeEnvelopeAddress("  user@example.com "), "user@example.com")
+        XCTAssertThrowsError(try SmtpClient.sanitizeEnvelopeAddress("bad@example.com>\r\nDATA"))
+        XCTAssertThrowsError(try SmtpClient.sanitizeEnvelopeAddress("not-an-email"))
+
+        let stuffed = SmtpClient.dotStuffed(Data(".leading\r\nnormal\r\n..double\r\n.".utf8))
+        XCTAssertEqual(String(decoding: stuffed, as: UTF8.self), "..leading\r\nnormal\r\n...double\r\n..")
+
+        let mechs1 = SmtpClient.parseAuthMechanisms(from: ["250-smtp.example.com", "250-AUTH LOGIN XOAUTH2", "250 SIZE 52428800"])
+        XCTAssertEqual(mechs1, ["LOGIN", "XOAUTH2"])
+
+        let mechs2 = SmtpClient.parseAuthMechanisms(from: ["250-AUTH=PLAIN LOGIN"])
+        XCTAssertEqual(mechs2, ["PLAIN", "LOGIN"])
+    }
 }

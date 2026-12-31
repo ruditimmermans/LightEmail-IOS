@@ -1,7 +1,7 @@
 import Foundation
 import Security
 
-struct EmailMessage: Codable, Identifiable, Hashable {
+struct EmailMessage: Codable, Identifiable, Hashable, Sendable {
     var uid: Int
     var folder: String
     var subject: String
@@ -20,7 +20,7 @@ struct EmailMessage: Codable, Identifiable, Hashable {
     var id: String { "\(folder)#\(uid)" }
 }
 
-struct AttachmentInfo: Codable, Hashable, Identifiable {
+struct AttachmentInfo: Codable, Hashable, Identifiable, Sendable {
     var partIndex: String
     var fileName: String
     var mimeType: String
@@ -28,13 +28,13 @@ struct AttachmentInfo: Codable, Hashable, Identifiable {
     var id: String { partIndex }
 }
 
-struct Contact: Codable, Identifiable, Hashable {
+struct Contact: Codable, Identifiable, Hashable, Sendable {
     var id = UUID()
     var name: String
     var email: String
 }
 
-struct FolderInfo: Codable, Hashable, Identifiable {
+struct FolderInfo: Codable, Hashable, Identifiable, Sendable {
     var name: String
     var messageCount: Int
     var unreadCount: Int
@@ -46,7 +46,7 @@ struct FolderInfo: Codable, Hashable, Identifiable {
     }
 }
 
-enum SecurityMode: String, Codable, CaseIterable, Identifiable {
+enum SecurityMode: String, Codable, CaseIterable, Identifiable, Sendable {
     case sslTls
     case startTls
 
@@ -60,7 +60,7 @@ enum SecurityMode: String, Codable, CaseIterable, Identifiable {
     }
 }
 
-struct Account: Codable, Equatable {
+struct Account: Codable, Equatable, Sendable {
     var email = ""
     var imapHost = ""
     var imapPort = 993

@@ -26,7 +26,12 @@ final class MailConnection {
     /// Upgrades the plain connection (after a STARTTLS exchange). The read buffer must be empty.
     func startTLS() {
         buffer.removeAll()
+        scannedBytes = 0
         task.startSecureConnection()
+    }
+
+    deinit {
+        close()
     }
 
     func close() {
@@ -61,6 +66,11 @@ final class MailConnection {
     }
 
     static func isTimeout(_ error: Error) -> Bool {
+        isTimeout(error, depth: 0)
+    }
+
+    private static func isTimeout(_ error: Error, depth: Int) -> Bool {
+        guard depth < 4 else { return false }
         if let urlError = error as? URLError, urlError.code == .timedOut {
             return true
         }
@@ -71,7 +81,19 @@ final class MailConnection {
         if nsError.domain == NSPOSIXErrorDomain && nsError.code == Int(POSIXError.ETIMEDOUT.rawValue) {
             return true
         }
+        if let underlying = nsError.userInfo[NSUnderlyingErrorKey] as? Error {
+            return isTimeout(underlying, depth: depth + 1)
+        }
         return false
+    }
+
+    /// Returns true when the server explicitly rejected login credentials.
+    static func isAuthenticationError(_ error: Error) -> Bool {
+        guard let mailError = error as? MailError else { return false }
+        let upper = mailError.message.uppercased()
+        return upper.contains("[AUTHENTICATIONFAILED]")
+            || upper.contains("[AUTHORIZATIONFAILED]")
+            || upper.contains("[INVALIDCREDENTIALS]")
     }
 
     /// Returns true when the server closed, reset, or dropped the connection (or the read/write timed out).
@@ -216,13 +238,24 @@ final class MailConnection {
         throw lastError ?? ConnectionDroppedError()
     }
 
+    /// Lowest upload speed (bytes/second) we budget for when sizing write timeouts for large payloads.
+    private static let minimumWriteThroughput: Double = 32 * 1024
+    /// Upper bound for a single protocol line (literals are read separately and are not limited by this).
+    static let maxLineLength = 32 << 20
+
     func write(_ string: String, timeout: TimeInterval? = nil) async throws {
         try await write(Data(string.utf8), timeout: timeout)
     }
 
+    /// Writes `data`; the timeout grows with the payload size so large attachments on slow
+    /// connections are not cut off by the per-operation I/O timeout.
     func write(_ data: Data, timeout: TimeInterval? = nil) async throws {
         try Task.checkCancellation()
-        try await task.write(data, timeout: timeout ?? ioTimeout)
+        try await task.write(data, timeout: Self.writeTimeout(for: data.count, base: timeout ?? ioTimeout))
+    }
+
+    static func writeTimeout(for byteCount: Int, base: TimeInterval) -> TimeInterval {
+        max(base, Double(byteCount) / minimumWriteThroughput)
     }
 
     private func fill(timeout: TimeInterval) async throws {
@@ -237,26 +270,40 @@ final class MailConnection {
         }
     }
 
+    /// Number of leading buffer bytes already searched for CRLF without success.
+    private var scannedBytes = 0
+
     /// Reads one CRLF terminated line (without the terminator).
     func readLine(timeout: TimeInterval = 20) async throws -> Data {
         while true {
             try Task.checkCancellation()
-            if let range = buffer.range(of: Data([13, 10])) {
+            // Resume one byte early so a CR at the end of the previous chunk pairs with an LF in the next.
+            let resumeAt = buffer.index(buffer.startIndex, offsetBy: max(0, min(scannedBytes - 1, buffer.count)))
+            if let range = buffer.range(of: Data([13, 10]), in: resumeAt..<buffer.endIndex) {
                 let line = Data(buffer[buffer.startIndex..<range.lowerBound])
                 buffer = Data(buffer[range.upperBound...])
+                scannedBytes = 0
                 return line
+            }
+            scannedBytes = buffer.count
+            if buffer.count > Self.maxLineLength {
+                throw MailError("Server response line too long")
             }
             try await fill(timeout: timeout)
         }
     }
 
     func readBytes(_ count: Int, timeout: TimeInterval = 20) async throws -> Data {
+        guard count >= 0 else {
+            throw MailError("Invalid literal size")
+        }
         while buffer.count < count {
             try Task.checkCancellation()
             try await fill(timeout: timeout)
         }
         let out = Data(buffer.prefix(count))
         buffer = Data(buffer.dropFirst(count))
+        scannedBytes = 0
         return out
     }
 }

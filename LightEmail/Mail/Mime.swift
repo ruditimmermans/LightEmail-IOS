@@ -81,26 +81,43 @@ enum MimeText {
         return result
     }
 
+    /// Strips CR/LF/NUL characters before embedding text in MIME headers.
+    static func sanitizeHeader(_ value: String) -> String {
+        value
+            .replacingOccurrences(of: "\r\n", with: " ")
+            .replacingOccurrences(of: "\r", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .replacingOccurrences(of: "\0", with: "")
+    }
+
     static func encodeHeader(_ value: String) -> String {
-        if value.unicodeScalars.allSatisfy({ $0.isASCII }) { return value }
-        return "=?UTF-8?B?" + Data(value.utf8).base64EncodedString() + "?="
+        let clean = sanitizeHeader(value)
+        if clean.unicodeScalars.allSatisfy({ $0.isASCII }) { return clean }
+        return "=?UTF-8?B?" + Data(clean.utf8).base64EncodedString() + "?="
     }
 
     static let dateFormats = [
         "EEE, d MMM yyyy HH:mm:ss Z", "d MMM yyyy HH:mm:ss Z", "EEE, d MMM yyyy HH:mm Z",
-        "EEE, d MMM yy HH:mm:ss Z", "EEE d MMM yyyy HH:mm:ss Z",
+        "d MMM yyyy HH:mm Z", "EEE, d MMM yy HH:mm:ss Z", "d MMM yy HH:mm:ss Z",
+        "EEE d MMM yyyy HH:mm:ss Z",
+        "EEE, d MMM yyyy HH:mm:ss z", "d MMM yyyy HH:mm:ss z", "EEE, d MMM yyyy HH:mm z",
     ]
 
     static func parseDate(_ raw: String?) -> Date? {
         guard var s = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty else { return nil }
         if let paren = s.firstIndex(of: "(") { s = String(s[..<paren]).trimmingCharacters(in: .whitespaces) }
+        let normalized = s.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
         for format in dateFormats {
             f.dateFormat = format
-            if let d = f.date(from: s) { return d }
+            if let d = f.date(from: normalized) { return d }
         }
-        return nil
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = iso.date(from: normalized) { return d }
+        iso.formatOptions = [.withInternetDateTime]
+        return iso.date(from: normalized)
     }
 
     static func rfc2822Date(_ date: Date = Date()) -> String {
@@ -110,25 +127,44 @@ enum MimeText {
         return f.string(from: date)
     }
 
-    /// Splits "Name <a@b.c>, Other <d@e.f>" into plain addresses.
-    static func addresses(in field: String) -> [String] {
+    private static func splitAddressTokens(_ field: String) -> [String] {
         var result: [String] = []
         var depth = 0
         var current = ""
         var inQuotes = false
+        var escaped = false
         for ch in field {
+            if escaped {
+                current.append(ch)
+                escaped = false
+                continue
+            }
+            if ch == "\\" && inQuotes {
+                escaped = true
+                current.append(ch)
+                continue
+            }
             if ch == "\"" { inQuotes.toggle() }
             if ch == "<" && !inQuotes { depth += 1 }
             if ch == ">" && !inQuotes { depth = max(0, depth - 1) }
             if (ch == "," || ch == ";") && depth == 0 && !inQuotes {
-                result.append(current); current = ""
-            } else { current.append(ch) }
+                result.append(current)
+                current = ""
+            } else {
+                current.append(ch)
+            }
         }
         result.append(current)
-        return result.compactMap { part in
-            let p = part.trimmingCharacters(in: .whitespaces)
+        return result
+    }
+
+    /// Splits "Name <a@b.c>, Other <d@e.f>" into plain addresses.
+    static func addresses(in field: String) -> [String] {
+        splitAddressTokens(field).compactMap { part in
+            let p = part.trimmingCharacters(in: .whitespacesAndNewlines)
             if let lt = p.lastIndex(of: "<"), let gt = p.lastIndex(of: ">"), lt < gt {
-                return String(p[p.index(after: lt)..<gt]).trimmingCharacters(in: .whitespaces)
+                let addr = String(p[p.index(after: lt)..<gt]).trimmingCharacters(in: .whitespacesAndNewlines)
+                return addr.contains("@") ? addr : nil
             }
             return p.contains("@") ? p : nil
         }
@@ -136,24 +172,10 @@ enum MimeText {
 
     /// Splits "Name <a@b.c>, \"Other, Name\" <d@e.f>" into deduplicated name/email pairs.
     static func parsedAddresses(in field: String) -> [ParsedEmailAddress] {
-        var rawParts: [String] = []
-        var depth = 0
-        var current = ""
-        var inQuotes = false
-        for ch in field {
-            if ch == "\"" { inQuotes.toggle() }
-            if ch == "<" && !inQuotes { depth += 1 }
-            if ch == ">" && !inQuotes { depth = max(0, depth - 1) }
-            if (ch == "," || ch == ";") && depth == 0 && !inQuotes {
-                rawParts.append(current); current = ""
-            } else { current.append(ch) }
-        }
-        rawParts.append(current)
-
         let quoteTrim = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"'"))
         var seen = Set<String>()
         var result: [ParsedEmailAddress] = []
-        for part in rawParts {
+        for part in splitAddressTokens(field) {
             let trimmed = part.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { continue }
             let name: String
@@ -182,6 +204,9 @@ enum MimeText {
     }
 
     static func displayName(_ field: String) -> String {
+        if let first = parsedAddresses(in: field).first {
+            return first.name.isEmpty ? first.email : first.name
+        }
         var name = field
         if let lt = field.lastIndex(of: "<") {
             name = String(field[..<lt]).trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: "\"")))
@@ -220,23 +245,144 @@ struct MimePart {
     }
 
     static func parameter(_ name: String, in value: String) -> String? {
-        let segments = value.split(separator: ";", omittingEmptySubsequences: true).dropFirst()
-        var continued = ""
+        let target = name.lowercased()
+        let segments = splitSemicolonsOutsideQuotes(value).dropFirst()
+        var plainValue: String?
+        var extendedValue: String?
+        var continuations: [(index: Int, encoded: Bool, value: String)] = []
+
         for seg in segments {
-            let pair = seg.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+            let pair = seg.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             guard pair.count == 2 else { continue }
             let key = pair[0].lowercased()
-            let val = pair[1].trimmingCharacters(in: CharacterSet(charactersIn: "\""))
-            if key == name { return val }
-            if key == name + "*" {
-                let parts = val.split(separator: "'", maxSplits: 2, omittingEmptySubsequences: false)
-                if parts.count == 3 {
-                    return parts[2].removingPercentEncoding ?? String(parts[2])
+            let rawVal = pair[1]
+            let unquoted = unquoteParameterValue(rawVal)
+
+            if key == target {
+                if plainValue == nil { plainValue = unquoted }
+            } else if key == target + "*" {
+                if extendedValue == nil {
+                    extendedValue = decodeRfc2231Single(unquoted)
+                }
+            } else if key.hasPrefix(target + "*") {
+                var suffix = String(key.dropFirst(target.count + 1))
+                let isEncoded = suffix.hasSuffix("*")
+                if isEncoded { suffix.removeLast() }
+                if let idx = Int(suffix) {
+                    continuations.append((idx, isEncoded, unquoted))
                 }
             }
-            if key.hasPrefix(name + "*") { continued += val.removingPercentEncoding ?? val }
         }
-        return continued.isEmpty ? nil : continued
+
+        if let extendedValue { return extendedValue }
+        if !continuations.isEmpty {
+            continuations.sort { $0.index < $1.index }
+            var charset: String?
+            var combined = Data()
+            for (offset, item) in continuations.enumerated() {
+                var chunk = item.value
+                if offset == 0 && item.encoded {
+                    let parts = chunk.split(separator: "'", maxSplits: 2, omittingEmptySubsequences: false)
+                    if parts.count == 3 {
+                        charset = String(parts[0])
+                        chunk = String(parts[2])
+                    }
+                }
+                if item.encoded {
+                    combined.append(percentDecodedBytes(chunk))
+                } else {
+                    combined.append(Data(chunk.utf8))
+                }
+            }
+            let decoded = MimeText.decode(combined, charset: charset)
+            if !decoded.isEmpty { return decoded }
+        }
+        return plainValue
+    }
+
+    private static func splitSemicolonsOutsideQuotes(_ value: String) -> [String] {
+        var result: [String] = []
+        var current = ""
+        var inQuotes = false
+        var escaped = false
+        for ch in value {
+            if escaped {
+                current.append(ch)
+                escaped = false
+                continue
+            }
+            if ch == "\\" && inQuotes {
+                escaped = true
+                current.append(ch)
+                continue
+            }
+            if ch == "\"" {
+                inQuotes.toggle()
+                current.append(ch)
+            } else if ch == ";" && !inQuotes {
+                result.append(current)
+                current = ""
+            } else {
+                current.append(ch)
+            }
+        }
+        result.append(current)
+        return result
+    }
+
+    private static func unquoteParameterValue(_ s: String) -> String {
+        guard s.count >= 2, s.first == "\"", s.last == "\"" else { return s }
+        let inner = s.dropFirst().dropLast()
+        var out = ""
+        out.reserveCapacity(inner.count)
+        var escaped = false
+        for ch in inner {
+            if escaped {
+                out.append(ch)
+                escaped = false
+            } else if ch == "\\" {
+                escaped = true
+            } else {
+                out.append(ch)
+            }
+        }
+        if escaped { out.append("\\") }
+        return out
+    }
+
+    private static func decodeRfc2231Single(_ value: String) -> String {
+        let parts = value.split(separator: "'", maxSplits: 2, omittingEmptySubsequences: false)
+        guard parts.count == 3 else {
+            return value.removingPercentEncoding ?? value
+        }
+        let charset = String(parts[0])
+        let payload = String(parts[2])
+        return MimeText.decode(percentDecodedBytes(payload), charset: charset)
+    }
+
+    private static func percentDecodedBytes(_ s: String) -> Data {
+        var out = Data()
+        let bytes = Array(s.utf8)
+        var i = 0
+        func hex(_ b: UInt8) -> UInt8? {
+            switch b {
+            case 48...57: return b - 48
+            case 65...70: return b - 55
+            case 97...102: return b - 87
+            default: return nil
+            }
+        }
+        while i < bytes.count {
+            if bytes[i] == 37, i + 2 < bytes.count,
+               let hi = hex(bytes[i + 1]), let lo = hex(bytes[i + 2]) {
+                out.append((hi << 4) | lo)
+                i += 3
+            } else {
+                out.append(bytes[i])
+                i += 1
+            }
+        }
+        return out
     }
 
     var decodedBody: Data {
@@ -256,8 +402,11 @@ struct MimePart {
     }
 
     var fileName: String? {
-        let raw = parameter("filename", in: "content-disposition") ?? parameter("name", in: "content-type")
-        return raw.map(MimeText.decodeHeader)
+        guard let raw = parameter("filename", in: "content-disposition") ?? parameter("name", in: "content-type") else {
+            return nil
+        }
+        let decoded = MimeText.decodeHeader(raw).trimmingCharacters(in: .whitespacesAndNewlines)
+        return decoded.isEmpty ? nil : decoded
     }
 
     var isAttachmentDisposition: Bool {
@@ -266,16 +415,24 @@ struct MimePart {
 }
 
 enum MimeParser {
+    private static let maxNestingDepth = 32
+
     static func parse(_ data: Data) -> MimePart {
+        parse(data, depth: 0)
+    }
+
+    private static func parse(_ data: Data, depth: Int) -> MimePart {
         let (headerData, body) = splitHeaders(data)
         var part = MimePart()
         part.headers = parseHeaders(headerData)
         part.body = body
+        guard depth < maxNestingDepth else { return part }
         if part.contentType.hasPrefix("multipart/"),
-           let boundary = part.parameter("boundary", in: "content-type") {
-            part.children = splitMultipart(body, boundary: boundary).map(parse)
+           let boundary = part.parameter("boundary", in: "content-type"),
+           !boundary.isEmpty {
+            part.children = splitMultipart(body, boundary: boundary).map { parse($0, depth: depth + 1) }
         } else if part.contentType == "message/rfc822" {
-            part.children = [parse(part.decodedBody)]
+            part.children = [parse(part.decodedBody, depth: depth + 1)]
         }
         return part
     }
@@ -291,10 +448,13 @@ enum MimeParser {
 
     static func parseHeaders(_ data: Data) -> [String: String] {
         let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) ?? ""
+        let normalized = text
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
         var headers: [String: String] = [:]
         var currentKey: String?
-        for rawLine in text.components(separatedBy: "\n") {
-            let line = rawLine.hasSuffix("\r") ? String(rawLine.dropLast()) : rawLine
+        for rawLine in normalized.split(separator: "\n", omittingEmptySubsequences: false) {
+            let line = String(rawLine)
             if line.first == " " || line.first == "\t" {
                 if let key = currentKey { headers[key, default: ""] += " " + line.trimmingCharacters(in: .whitespaces) }
             } else if let colon = line.firstIndex(of: ":") {
@@ -308,12 +468,40 @@ enum MimeParser {
         return headers
     }
 
-    static func splitMultipart(_ body: Data, boundary: String) -> [Data] {
+    static func splitMultipart(_ rawBody: Data, boundary: String) -> [Data] {
+        guard !boundary.isEmpty else { return [] }
+        let body = rawBody.startIndex == 0 ? rawBody : Data(rawBody)
         let delimiter = Data("--\(boundary)".utf8)
         var parts: [Data] = []
         var searchStart = body.startIndex
         var partStart: Data.Index?
-        while let r = body.range(of: delimiter, in: searchStart..<body.endIndex) {
+        var sawClosing = false
+        while searchStart < body.endIndex,
+              let r = body.range(of: delimiter, in: searchStart..<body.endIndex) {
+            let atLineStart = r.lowerBound == body.startIndex
+                || body[r.lowerBound - 1] == 10
+                || body[r.lowerBound - 1] == 13
+            guard atLineStart else {
+                searchStart = r.upperBound
+                continue
+            }
+            var after = r.upperBound
+            var isClosing = false
+            if after + 1 < body.endIndex, body[after] == 45, body[after + 1] == 45 {
+                isClosing = true
+                after += 2
+            }
+            var lineCheck = after
+            while lineCheck < body.endIndex, body[lineCheck] == 32 || body[lineCheck] == 9 {
+                lineCheck += 1
+            }
+            let validLineEnd = lineCheck == body.endIndex
+                || body[lineCheck] == 10
+                || body[lineCheck] == 13
+            guard validLineEnd else {
+                searchStart = r.upperBound
+                continue
+            }
             if let start = partStart {
                 var end = r.lowerBound
                 // drop the line break preceding the delimiter
@@ -321,12 +509,17 @@ enum MimeParser {
                 if end > start, body[end - 1] == 13 { end -= 1 }
                 parts.append(Data(body[start..<end]))
             }
-            var after = r.upperBound
-            if after + 1 < body.endIndex, body[after] == 45, body[after + 1] == 45 { break } // closing "--"
-            while after < body.endIndex, body[after] != 10 { after += 1 }
-            after = min(after + 1, body.endIndex)
-            partStart = after
-            searchStart = after
+            if isClosing {
+                sawClosing = true
+                break
+            }
+            if lineCheck < body.endIndex, body[lineCheck] == 13 { lineCheck += 1 }
+            if lineCheck < body.endIndex, body[lineCheck] == 10 { lineCheck += 1 }
+            partStart = lineCheck
+            searchStart = lineCheck
+        }
+        if !sawClosing, let start = partStart, start < body.endIndex {
+            parts.append(Data(body[start..<body.endIndex]))
         }
         return parts
     }
@@ -349,7 +542,10 @@ enum MimeExtractor {
         var inlineImages: [String: String] = [:]
         walk(root, &content, &counter, &inlineImages)
         if var html = content.html, !inlineImages.isEmpty {
-            for (cid, uri) in inlineImages { html = html.replacingOccurrences(of: "cid:\(cid)", with: uri) }
+            // Replace longest Content-IDs first so `cid:img1` does not corrupt `cid:img10`.
+            for (cid, uri) in inlineImages.sorted(by: { $0.key.count > $1.key.count }) {
+                html = html.replacingOccurrences(of: "cid:\(cid)", with: uri, options: .caseInsensitive)
+            }
             content.html = html
         }
         if content.text.isEmpty, let html = content.html { content.text = stripHtml(html) }
@@ -398,6 +594,7 @@ enum MimeExtractor {
             return
         }
         if let cid = part.headers["content-id"]?.trimmingCharacters(in: CharacterSet(charactersIn: "<> ")),
+           !cid.isEmpty,
            type.hasPrefix("image/"), !part.isAttachmentDisposition {
             inline[cid] = "data:\(type);base64,\(part.decodedBody.base64EncodedString())"
             return
@@ -425,15 +622,39 @@ enum MimeExtractor {
 // MARK: - Building outgoing messages
 
 enum MimeBuilder {
+    private static func cleanAddress(_ raw: String) -> String {
+        MimeText.sanitizeHeader(raw).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func safeParamValue(_ raw: String) -> String {
+        MimeText.encodeHeader(raw)
+            .replacingOccurrences(of: "\\", with: "")
+            .replacingOccurrences(of: "\"", with: "")
+    }
+
+    private static func attachmentSection(_ a: OutgoingAttachment, boundary: String, b64: (Data) -> String) -> Data {
+        let name = safeParamValue(a.fileName)
+        let mime = MimeText.sanitizeHeader(a.mimeType)
+        var section = "\r\n--\(boundary)\r\n"
+        section += "Content-Type: \(mime); name=\"\(name)\"\r\n"
+        section += "Content-Disposition: attachment; filename=\"\(name)\"\r\n"
+        section += "Content-Transfer-Encoding: base64\r\n\r\n" + b64(a.data)
+        return Data(section.utf8)
+    }
+
     static func build(from: String, fromName: String, to: [String], cc: [String], subject: String,
                       body: String, attachments: [OutgoingAttachment],
                       inlineSignature: InlineImage? = nil,
                       quotedMarker: String? = nil) -> Data {
-        let fromHeader = fromName.isEmpty ? "<\(from)>" : "\(MimeText.encodeHeader(fromName)) <\(from)>"
-        let domain = from.split(separator: "@").last.map(String.init) ?? "localhost"
+        let cleanFrom = cleanAddress(from)
+        let cleanTo = to.map(cleanAddress).filter { !$0.isEmpty }
+        let cleanCc = cc.map(cleanAddress).filter { !$0.isEmpty }
+        let cleanFromName = MimeText.sanitizeHeader(fromName).trimmingCharacters(in: .whitespacesAndNewlines)
+        let fromHeader = cleanFromName.isEmpty ? "<\(cleanFrom)>" : "\(MimeText.encodeHeader(cleanFromName)) <\(cleanFrom)>"
+        let domain = cleanFrom.split(separator: "@").last.map(String.init) ?? "localhost"
         var head = "From: \(fromHeader)\r\n"
-        head += "To: \(to.joined(separator: ", "))\r\n"
-        if !cc.isEmpty { head += "Cc: \(cc.joined(separator: ", "))\r\n" }
+        head += "To: \(cleanTo.joined(separator: ", "))\r\n"
+        if !cleanCc.isEmpty { head += "Cc: \(cleanCc.joined(separator: ", "))\r\n" }
         head += "Subject: \(MimeText.encodeHeader(subject))\r\n"
         head += "Date: \(MimeText.rfc2822Date())\r\n"
         head += "Message-ID: <\(UUID().uuidString)@\(domain)>\r\n"
@@ -451,10 +672,12 @@ enum MimeBuilder {
             let html = buildHtmlBody(plainBody: body, inlineSignature: sig, quotedMarker: quotedMarker)
             let htmlPart = "Content-Type: text/html; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n" + b64(Data(html.utf8))
 
-            let sigName = MimeText.encodeHeader(sig.fileName).replacingOccurrences(of: "\"", with: "")
-            var inlinePart = "Content-Type: \(sig.mimeType); name=\"\(sigName)\"\r\n"
+            let sigName = safeParamValue(sig.fileName)
+            let sigMime = MimeText.sanitizeHeader(sig.mimeType)
+            let sigCid = MimeText.sanitizeHeader(sig.contentId)
+            var inlinePart = "Content-Type: \(sigMime); name=\"\(sigName)\"\r\n"
             inlinePart += "Content-Disposition: inline; filename=\"\(sigName)\"\r\n"
-            inlinePart += "Content-ID: <\(sig.contentId)>\r\n"
+            inlinePart += "Content-ID: <\(sigCid)>\r\n"
             inlinePart += "Content-Transfer-Encoding: base64\r\n\r\n" + b64(sig.data)
 
             var relatedPart = "Content-Type: multipart/related; type=\"text/html\"; boundary=\"\(relBoundary)\"\r\n\r\n"
@@ -478,12 +701,7 @@ enum MimeBuilder {
             out.append(Data(head.utf8))
             out.append(Data("--\(mixBoundary)\r\nContent-Type: multipart/alternative; boundary=\"\(altBoundary)\"\r\n\r\n\(altBody)".utf8))
             for a in attachments {
-                let name = MimeText.encodeHeader(a.fileName).replacingOccurrences(of: "\"", with: "")
-                var section = "\r\n--\(mixBoundary)\r\n"
-                section += "Content-Type: \(a.mimeType); name=\"\(name)\"\r\n"
-                section += "Content-Disposition: attachment; filename=\"\(name)\"\r\n"
-                section += "Content-Transfer-Encoding: base64\r\n\r\n" + b64(a.data)
-                out.append(Data(section.utf8))
+                out.append(attachmentSection(a, boundary: mixBoundary, b64: b64))
             }
             out.append(Data("\r\n--\(mixBoundary)--\r\n".utf8))
             return out
@@ -498,12 +716,7 @@ enum MimeBuilder {
         out.append(Data(head.utf8))
         out.append(Data("--\(boundary)\r\n\(bodyPart)".utf8))
         for a in attachments {
-            let name = MimeText.encodeHeader(a.fileName).replacingOccurrences(of: "\"", with: "")
-            var section = "\r\n--\(boundary)\r\n"
-            section += "Content-Type: \(a.mimeType); name=\"\(name)\"\r\n"
-            section += "Content-Disposition: attachment; filename=\"\(name)\"\r\n"
-            section += "Content-Transfer-Encoding: base64\r\n\r\n" + b64(a.data)
-            out.append(Data(section.utf8))
+            out.append(attachmentSection(a, boundary: boundary, b64: b64))
         }
         out.append(Data("\r\n--\(boundary)--\r\n".utf8))
         return out

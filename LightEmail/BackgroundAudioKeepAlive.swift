@@ -27,13 +27,16 @@ final class BackgroundAudioKeepAlive {
     }
 
     func stop() {
+        let wasActive = isEnabled || isRunning || player != nil
         isEnabled = false
         retryTask?.cancel()
         retryTask = nil
         player?.stop()
         player = nil
         isRunning = false
-        try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+        if wasActive {
+            try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+        }
     }
 
     func ensurePlaying() {
@@ -94,7 +97,11 @@ final class BackgroundAudioKeepAlive {
             Task { @MainActor [weak self] in
                 guard let self, self.isEnabled else { return }
                 if self.player?.isPlaying != true {
+                    let wasRunning = self.isRunning
                     self.ensurePlaying()
+                    if self.isRunning && !wasRunning {
+                        self.onPlaybackRecovered?()
+                    }
                 }
             }
         })
@@ -122,6 +129,8 @@ final class BackgroundAudioKeepAlive {
         guard let typeRaw, let type = AVAudioSession.InterruptionType(rawValue: typeRaw) else { return }
         switch type {
         case .began:
+            retryTask?.cancel()
+            retryTask = nil
             isRunning = false
         case .ended:
             guard isEnabled else { return }
@@ -131,11 +140,14 @@ final class BackgroundAudioKeepAlive {
                 onPlaybackRecovered?()
             } else {
                 retryTask = Task { @MainActor [weak self] in
-                    try? await Task.sleep(nanoseconds: 1_500_000_000)
-                    guard let self, !Task.isCancelled, self.isEnabled, !self.isRunning else { return }
-                    self.ensurePlaying()
-                    if self.isRunning {
-                        self.onPlaybackRecovered?()
+                    for delay in [1_500_000_000 as UInt64, 3_000_000_000 as UInt64] {
+                        try? await Task.sleep(nanoseconds: delay)
+                        guard let self, !Task.isCancelled, self.isEnabled, !self.isRunning else { return }
+                        self.ensurePlaying()
+                        if self.isRunning {
+                            self.onPlaybackRecovered?()
+                            return
+                        }
                     }
                 }
             }

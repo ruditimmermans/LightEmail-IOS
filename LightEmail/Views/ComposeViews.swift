@@ -43,9 +43,10 @@ struct HTMLView: View {
         }
 
         func updateUIView(_ view: WKWebView, context: Context) {
+            context.coordinator.parent = self
             let scheme = forceLight ? "light" : "light dark"
             let surface = forceLight ? "background:#fff;color:#000;padding:8px;" : ""
-            let zoom = String(format: "%.3f", textSize / 16)
+            let zoom = String(format: "%.3f", locale: Locale(identifier: "en_US_POSIX"), textSize / 16)
             let doc = """
             <html><head><meta name="viewport" content="width=device-width, initial-scale=1">
             <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'">
@@ -65,7 +66,7 @@ struct HTMLView: View {
 
             func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
                 webView.evaluateJavaScript("document.documentElement.scrollHeight") { value, _ in
-                    if let h = value as? CGFloat {
+                    if let h = (value as? NSNumber).map({ CGFloat($0.doubleValue) }) ?? (value as? CGFloat) {
                         DispatchQueue.main.async { self.parent.height = max(h, 50) }
                     }
                 }
@@ -74,11 +75,12 @@ struct HTMLView: View {
             func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                          decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
                 if action.navigationType == .linkActivated, let url = action.request.url {
-                    if url.scheme?.lowercased() == "mailto" {
+                    let scheme = url.scheme?.lowercased()
+                    if scheme == "mailto" {
                         Task { @MainActor in
                             MailService.shared.handleIncomingURL(url)
                         }
-                    } else {
+                    } else if scheme == "http" || scheme == "https" || scheme == "tel" {
                         UIApplication.shared.open(url)
                     }
                     decisionHandler(.cancel)
@@ -277,28 +279,32 @@ struct ComposeView: View {
         .navigationBarBackButtonHidden(true)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
-                Button("Cancel") { if isDirty { confirmDiscard = true } else { path.removeLast() } }
+                Button("Cancel") { if isDirty { confirmDiscard = true } else { popCompose() } }
+                    .disabled(sending)
             }
             ToolbarItem(placement: .confirmationAction) {
                 if sending { ProgressView() } else {
-                    Button("Send") { send() }.disabled(loadingPhotoCount > 0 || draft.to.trimmingCharacters(in: .whitespaces).isEmpty)
+                    Button("Send") { send() }
+                        .disabled(loadingPhotoCount > 0 || draft.to.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
         }
         .confirmationDialog("Discard draft?", isPresented: $confirmDiscard, titleVisibility: .visible) {
-            Button("Discard", role: .destructive) { path.removeLast() }
+            Button("Discard", role: .destructive) { popCompose() }
             Button("Keep Editing", role: .cancel) {}
         } message: {
             Text("You have unsaved message content. Are you sure you want to discard it?")
         }
         .fileImporter(isPresented: $showImporter, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
-            guard case .success(let urls) = result else { return }
-            for url in urls {
-                let scoped = url.startAccessingSecurityScopedResource()
-                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                if let data = try? Data(contentsOf: url) {
-                    let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
-                    attachments.append(OutgoingAttachment(fileName: url.lastPathComponent, mimeType: mime, data: data))
+            switch result {
+            case .failure(let error):
+                let nsError = error as NSError
+                if !(nsError.domain == NSCocoaErrorDomain && nsError.code == NSUserCancelledError) {
+                    service.errorMessage = error.localizedDescription
+                }
+            case .success(let urls):
+                Task {
+                    await loadPickedFiles(urls)
                 }
             }
         }
@@ -306,6 +312,38 @@ struct ComposeView: View {
             ContactPicker { contact in
                 appendEmail(contact.email, to: field)
                 pickingContactsFor = nil
+            }
+        }
+    }
+
+    private func popCompose() {
+        if case .compose = path.last {
+            path.removeLast()
+        } else if !path.isEmpty {
+            path.removeLast()
+        }
+    }
+
+    private func loadPickedFiles(_ urls: [URL]) async {
+        loadingPhotoCount += 1
+        defer { loadingPhotoCount -= 1 }
+        for url in urls {
+            let loaded: Result<OutgoingAttachment, Error> = await Task.detached(priority: .userInitiated) {
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                do {
+                    let data = try Data(contentsOf: url)
+                    let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+                    return .success(OutgoingAttachment(fileName: url.lastPathComponent, mimeType: mime, data: data))
+                } catch {
+                    return .failure(error)
+                }
+            }.value
+            switch loaded {
+            case .success(let att):
+                attachments.append(att)
+            case .failure(let error):
+                service.errorMessage = error.localizedDescription
             }
         }
     }
@@ -394,6 +432,7 @@ struct ComposeView: View {
     }
 
     private func send() {
+        guard !sending else { return }
         sending = true
         let inlineSignature = includePhotoSignature ? settings.inlineSignatureImage() : nil
         Task {
@@ -402,7 +441,7 @@ struct ComposeView: View {
                                         inlineSignature: inlineSignature,
                                         quotedMarker: draft.quotedMarker)
             sending = false
-            if ok { path.removeLast() }
+            if ok { popCompose() }
         }
     }
 }

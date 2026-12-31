@@ -65,6 +65,10 @@ final class MailService: ObservableObject {
 
     private var cache: [String: [EmailMessage]] = [:]
     private var folderAttributes: [String: [String]] = [:]
+    private var folderUidValidity: [String: Int] = [:]
+    private var accountGeneration: UInt64 = 0
+    private var refreshLoadingCount = 0
+    private var setReadGenerations: [String: UInt64] = [:]
     private var idleTask: Task<Void, Never>?
     private var idleGeneration: UInt64 = 0
     private var activeIdleHandle: ImapCancelHandle?
@@ -92,6 +96,7 @@ final class MailService: ObservableObject {
         cache = LocalStore.load([String: [EmailMessage]].self, name: "emails.json") ?? [:]
         folders = LocalStore.load([FolderInfo].self, name: "folders.json") ?? []
         folderAttributes = LocalStore.load([String: [String]].self, name: "folderAttributes.json") ?? [:]
+        folderUidValidity = LocalStore.load([String: Int].self, name: "folderUidValidity.json") ?? [:]
         contacts = LocalStore.load([Contact].self, name: "contacts.json") ?? []
         emails = cache[currentFolder] ?? []
         lastWidgetSnapshot = WidgetStore.load()
@@ -196,7 +201,7 @@ final class MailService: ObservableObject {
         return try await ImapClient.withSession(account: acc, password: pw, onOpen: onOpen, body)
     }
 
-    private func persistCache() { LocalStore.save(cache, name: "emails.json") }
+    private func persistCache() { LocalStore.saveAsync(cache, name: "emails.json") }
 
     private func isTrash(_ folder: String) -> Bool {
         folder == specialFolder("trash")
@@ -206,38 +211,51 @@ final class MailService: ObservableObject {
         ImapFolders.special(kind, attributes: folderAttributes, names: folders.map(\.name))
     }
 
-    // MARK: Account
-
-    func resetAll() {
-        stopIdle()
-        BackgroundAudioKeepAlive.shared.stop()
-        clearForceCloseReminderNotification()
+    private func clearCachedMailboxState() {
+        accountGeneration &+= 1
         serverSupportsIdle = nil
         pendingRecoveryRefresh = false
         idleNeedsReconnect = false
         lastIdleRestartDate = nil
-        cache = [:]; folders = []; emails = []; folderAttributes = [:]
-        ["emails.json", "folders.json", "folderAttributes.json"].forEach(LocalStore.remove)
-        settings.password = ""
-        settings.account = Account()
+        cache = [:]
+        folders = []
+        emails = []
+        folderAttributes = [:]
+        folderUidValidity = [:]
+        setReadGenerations = [:]
+        ["emails.json", "folders.json", "folderAttributes.json", "folderUidValidity.json"].forEach(LocalStore.remove)
+        LocalStore.clearAttachmentsDirectory()
         UserDefaults.standard.removeObject(forKey: "lastNotifiedUid")
         UserDefaults.standard.removeObject(forKey: "lastNotifiedUidValidity")
-        UserDefaults.standard.removeObject(forKey: bgLastAttemptDateKey)
-        UserDefaults.standard.removeObject(forKey: bgLastAttemptOutcomeKey)
-        UserDefaults.standard.removeObject(forKey: bgLastSubmitErrorKey)
-        BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.refreshTaskId)
-        BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.refreshTaskId2)
-        BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.processingTaskId)
         resetActiveSyncTask()
         folderRefreshGeneration &+= 1
         activeFolderRefreshTask?.cancel()
         activeFolderRefreshTask = nil
         folderRefreshShouldShowErrors = false
         isRefreshingFolders = false
+        refreshLoadingCount = 0
+        isLoading = false
+        currentFolder = "INBOX"
+    }
+
+    // MARK: Account
+
+    func resetAll() {
+        stopIdle()
+        BackgroundAudioKeepAlive.shared.stop()
+        clearForceCloseReminderNotification()
+        clearCachedMailboxState()
+        settings.password = ""
+        settings.account = Account()
+        UserDefaults.standard.removeObject(forKey: bgLastAttemptDateKey)
+        UserDefaults.standard.removeObject(forKey: bgLastAttemptOutcomeKey)
+        UserDefaults.standard.removeObject(forKey: bgLastSubmitErrorKey)
+        BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.refreshTaskId)
+        BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.refreshTaskId2)
+        BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.processingTaskId)
         backgroundRefreshLastAttempt = nil
         backgroundRefreshLastOutcome = nil
         backgroundRefreshLastSubmitError = nil
-        currentFolder = "INBOX"
         updateAppBadge()
         syncWidgetSnapshot(forceReload: true)
     }
@@ -252,9 +270,24 @@ final class MailService: ObservableObject {
             shouldRetry: { MailConnection.isConnectionDropped($0) }
         ) { try await $0.listFolders() }
         guard !listed.isEmpty else { throw MailError(String(localized: "No folders found")) }
+        let previous = settings.account
+        let accountChanged = previous.email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            != account.email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            || previous.imapHost.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            != account.imapHost.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if accountChanged {
+            stopIdle()
+            clearCachedMailboxState()
+        } else {
+            resetActiveSyncTask()
+            folderRefreshGeneration &+= 1
+            activeFolderRefreshTask?.cancel()
+            activeFolderRefreshTask = nil
+            isRefreshingFolders = false
+            serverSupportsIdle = nil
+        }
         settings.account = account
         settings.password = password
-        serverSupportsIdle = nil
         await refreshFolders()
         await refreshEmails()
         syncBackgroundKeepAlive()
@@ -273,6 +306,7 @@ final class MailService: ObservableObject {
         }
         folderRefreshGeneration &+= 1
         let generation = folderRefreshGeneration
+        let accGen = accountGeneration
         isRefreshingFolders = true
         let task = Task<Void, Never> { @MainActor [weak self] in
             guard let self else { return }
@@ -296,7 +330,9 @@ final class MailService: ObservableObject {
                     }
                     return (infos, attrs)
                 }
-                guard self.folderRefreshGeneration == generation, !Task.isCancelled else { return }
+                guard self.folderRefreshGeneration == generation,
+                      self.accountGeneration == accGen,
+                      !Task.isCancelled else { return }
                 var sorted = result.0
                 sorted.sort { a, b in
                     if a.name.uppercased() == "INBOX" { return true }
@@ -311,6 +347,7 @@ final class MailService: ObservableObject {
                 self.syncWidgetSnapshot()
             } catch {
                 if self.folderRefreshGeneration == generation,
+                   self.accountGeneration == accGen,
                    !Task.isCancelled,
                    !MailConnection.isCancellation(error) {
                     if MailConnection.isTransientNetworkError(error) {
@@ -356,6 +393,7 @@ final class MailService: ObservableObject {
         let commandTimeout: TimeInterval = isBackground ? 12 : 30
         let maxAttempts = isBackground ? 2 : 3
         let retryDelay: TimeInterval = isBackground ? 0.5 : 0.75
+        let accGen = accountGeneration
         let (acc, pw) = try connectionInfo()
         let (folderStatus, uidValidity, summaries): ((messages: Int, unseen: Int)?, Int?, [HeaderSummary]) = try await withTaskCancellationHandler {
             try await ImapClient.withReconnectingSession(
@@ -382,7 +420,20 @@ final class MailService: ObservableObject {
         } onCancel: {
             handle.cancel()
         }
-        var existing = Dictionary(uniqueKeysWithValues: (cache[folder] ?? []).map { ($0.uid, $0) })
+        guard accGen == accountGeneration else {
+            throw CancellationError()
+        }
+        if let uidValidity {
+            let previousValidity = folderUidValidity[folder]
+            if let previousValidity, previousValidity != uidValidity {
+                cache[folder] = nil
+            }
+            if previousValidity != uidValidity {
+                folderUidValidity[folder] = uidValidity
+                LocalStore.saveAsync(folderUidValidity, name: "folderUidValidity.json")
+            }
+        }
+        var existing = Dictionary((cache[folder] ?? []).map { ($0.uid, $0) }, uniquingKeysWith: { first, _ in first })
         var fresh: [EmailMessage] = []
         var seen = Set<Int>()
         for s in summaries where !s.flags.contains(where: { $0.lowercased() == "\\deleted" }) {
@@ -417,6 +468,8 @@ final class MailService: ObservableObject {
         persistCache()
         if let folderStatus {
             updateFolderCounts(folder: folder, messageCount: folderStatus.messages, unreadCount: folderStatus.unseen)
+        } else if summaries.count < Self.syncLimit {
+            updateFolderCounts(folder: folder, messageCount: merged.count, unreadCount: merged.filter { !$0.isRead }.count)
         }
         if folder == currentFolder { emails = cache[folder] ?? [] }
         if isInboxFolder(folder) {
@@ -428,15 +481,26 @@ final class MailService: ObservableObject {
 
     func refreshEmails(showLoading: Bool = true, showErrors: Bool = true) async {
         guard settings.isConfigured else { return }
-        if showLoading { isLoading = true }
-        defer { isLoading = false }
+        let targetFolder = currentFolder
+        let accGen = accountGeneration
+        if showLoading {
+            refreshLoadingCount += 1
+            isLoading = true
+        }
+        defer {
+            if showLoading {
+                refreshLoadingCount = max(0, refreshLoadingCount - 1)
+                isLoading = refreshLoadingCount > 0
+            }
+        }
         do {
-            let result = try await syncWithMetadata(folder: currentFolder, isBackground: false)
-            if isInboxFolder(currentFolder) {
+            let result = try await syncWithMetadata(folder: targetFolder, isBackground: false)
+            guard accGen == accountGeneration else { return }
+            if isInboxFolder(targetFolder) {
                 await notify(about: result.fresh, uidValidity: result.uidValidity)
             }
         } catch {
-            if Task.isCancelled || MailConnection.isCancellation(error) { return }
+            if Task.isCancelled || MailConnection.isCancellation(error) || accGen != accountGeneration { return }
             if MailConnection.isTransientNetworkError(error) {
                 scheduleReconnectAfterDrop()
             }
@@ -461,15 +525,18 @@ final class MailService: ObservableObject {
         }
         activeInboxSyncGeneration &+= 1
         let generation = activeInboxSyncGeneration
+        let accGen = accountGeneration
         let task = Task<InboxSyncResult, Never> { @MainActor [weak self] in
             guard let self else { return InboxSyncResult(succeeded: false, hasNewMessages: false) }
             var lastResult = InboxSyncResult(succeeded: false, hasNewMessages: false)
             var sawNewMessages = false
             repeat {
                 self.inboxSyncPending = false
+                guard self.accountGeneration == accGen else { break }
                 let inbox = ImapFolders.inbox(in: self.folders)
                 do {
                     let syncResult = try await self.syncWithMetadata(folder: inbox, isBackground: isBackground)
+                    guard self.accountGeneration == accGen else { break }
                     if !syncResult.fresh.isEmpty {
                         sawNewMessages = true
                     }
@@ -478,7 +545,7 @@ final class MailService: ObservableObject {
                 } catch {
                     lastResult = InboxSyncResult(succeeded: false, hasNewMessages: sawNewMessages)
                 }
-            } while self.inboxSyncPending && !Task.isCancelled
+            } while self.inboxSyncPending && !Task.isCancelled && self.accountGeneration == accGen
             return lastResult
         }
         activeInboxSyncTask = task
@@ -496,10 +563,15 @@ final class MailService: ObservableObject {
     // MARK: Message actions
 
     func loadContent(_ email: EmailMessage) async -> EmailMessage {
+        await loadContentWithStatus(email).message
+    }
+
+    func loadContentWithStatus(_ email: EmailMessage) async -> (message: EmailMessage, succeeded: Bool) {
         if let cached = cache[email.folder]?.first(where: { $0.uid == email.uid }), cached.contentLoaded {
             if !cached.isRead { setRead(cached, true) }
-            return cached
+            return (cached, true)
         }
+        let accGen = accountGeneration
         do {
             let raw: Data = try await withImap { c in
                 try await c.select(email.folder)
@@ -507,7 +579,12 @@ final class MailService: ObservableObject {
                 if !email.isRead { try? await c.setSeen(uid: email.uid, seen: true) }
                 return data
             }
-            let parsed = MimeExtractor.extract(from: raw)
+            let parsed = await Task.detached(priority: .userInitiated) {
+                MimeExtractor.extract(from: raw)
+            }.value
+            guard accGen == accountGeneration else {
+                return (email, false)
+            }
             var updated = email
             updated.text = parsed.text
             updated.html = parsed.html
@@ -517,9 +594,9 @@ final class MailService: ObservableObject {
             updated.isRead = true
             replace(updated)
             if !email.isRead { adjustFolderUnreadCount(folder: email.folder, delta: -1) }
-            return updated
+            return (updated, true)
         } catch {
-            if !Task.isCancelled && !MailConnection.isCancellation(error) {
+            if !Task.isCancelled && !MailConnection.isCancellation(error) && accGen == accountGeneration {
                 if MailConnection.isTransientNetworkError(error) {
                     scheduleReconnectAfterDrop()
                 }
@@ -527,7 +604,7 @@ final class MailService: ObservableObject {
             }
             var failed = email
             failed.text = String(localized: "Error reading content")
-            return failed
+            return (failed, false)
         }
     }
 
@@ -541,9 +618,13 @@ final class MailService: ObservableObject {
     }
 
     func setRead(_ email: EmailMessage, _ read: Bool) {
-        let delta = email.isRead == read ? 0 : (read ? -1 : 1)
-        var updated = email
+        let currentCached = cache[email.folder]?.first(where: { $0.uid == email.uid }) ?? email
+        let delta = currentCached.isRead == read ? 0 : (read ? -1 : 1)
+        var updated = currentCached
         updated.isRead = read
+        setReadGenerations[email.id, default: 0] &+= 1
+        let toggleGeneration = setReadGenerations[email.id, default: 0]
+        let accGen = accountGeneration
         replace(updated)
         if delta != 0 { adjustFolderUnreadCount(folder: email.folder, delta: delta) }
         Task {
@@ -553,7 +634,9 @@ final class MailService: ObservableObject {
                     try await c.setSeen(uid: email.uid, seen: read)
                 }
             } catch {
-                replace(email)
+                guard accGen == accountGeneration,
+                      setReadGenerations[email.id] == toggleGeneration else { return }
+                replace(currentCached)
                 if delta != 0 { adjustFolderUnreadCount(folder: email.folder, delta: -delta) }
                 if !Task.isCancelled && !MailConnection.isCancellation(error) {
                     if MailConnection.isTransientNetworkError(error) {
@@ -574,68 +657,92 @@ final class MailService: ObservableObject {
         if isInboxFolder(email.folder) { syncWidgetSnapshot() }
     }
 
-    func delete(_ email: EmailMessage) async {
+    @discardableResult
+    func delete(_ email: EmailMessage) async -> Bool {
+        let accGen = accountGeneration
         do {
             let trash = specialFolder("trash")
             var copied = false
             try await withImap { c in
                 try await c.select(email.folder)
-                if let trash, trash != email.folder, !copied {
-                    try await c.copy(uid: email.uid, to: trash)
-                    copied = true
+                if let trash, trash != email.folder {
+                    if (try? await c.supportsMove()) == true {
+                        try await c.move(uid: email.uid, to: trash)
+                        return
+                    }
+                    if !copied {
+                        try await c.copy(uid: email.uid, to: trash)
+                        copied = true
+                    }
                 }
                 try await c.delete(uid: email.uid)
             }
+            guard accGen == accountGeneration else { return false }
             removeLocal(email)
-            if !email.isRead { adjustFolderUnreadCount(folder: email.folder, delta: -1) }
+            if let trash, trash != email.folder {
+                cache[trash] = nil
+                adjustFolderCounts(folder: trash, messageDelta: 1, unreadDelta: email.isRead ? 0 : 1)
+            }
+            adjustFolderCounts(folder: email.folder, messageDelta: -1, unreadDelta: email.isRead ? 0 : -1)
+            return true
         } catch {
-            if Task.isCancelled || MailConnection.isCancellation(error) { return }
+            if Task.isCancelled || MailConnection.isCancellation(error) || accGen != accountGeneration { return false }
             if MailConnection.isTransientNetworkError(error) {
                 scheduleReconnectAfterDrop()
             }
             errorMessage = error.localizedDescription
+            return false
         }
     }
 
-    func move(_ email: EmailMessage, to target: String) async {
+    @discardableResult
+    func move(_ email: EmailMessage, to target: String) async -> Bool {
+        let accGen = accountGeneration
         do {
             var copied = false
             try await withImap { c in
                 try await c.select(email.folder)
+                if (try? await c.supportsMove()) == true {
+                    try await c.move(uid: email.uid, to: target)
+                    return
+                }
                 if !copied {
                     try await c.copy(uid: email.uid, to: target)
                     copied = true
                 }
                 try await c.delete(uid: email.uid)
             }
+            guard accGen == accountGeneration else { return false }
             removeLocal(email)
             cache[target] = nil // refreshed on next visit
-            if !email.isRead {
-                adjustFolderUnreadCount(folder: email.folder, delta: -1)
-                adjustFolderUnreadCount(folder: target, delta: 1)
-            }
+            adjustFolderCounts(folder: email.folder, messageDelta: -1, unreadDelta: email.isRead ? 0 : -1)
+            adjustFolderCounts(folder: target, messageDelta: 1, unreadDelta: email.isRead ? 0 : 1)
+            return true
         } catch {
-            if Task.isCancelled || MailConnection.isCancellation(error) { return }
+            if Task.isCancelled || MailConnection.isCancellation(error) || accGen != accountGeneration { return false }
             if MailConnection.isTransientNetworkError(error) {
                 scheduleReconnectAfterDrop()
             }
             errorMessage = error.localizedDescription
+            return false
         }
     }
 
     func emptyTrash() async {
         guard let trash = specialFolder("trash") else { return }
+        let accGen = accountGeneration
         do {
             try await withImap { c in
                 try await c.select(trash)
                 try await c.expungeAll()
             }
+            guard accGen == accountGeneration else { return }
             cache[trash] = []
             persistCache()
             if currentFolder == trash { emails = [] }
             await refreshFolders()
         } catch {
-            if Task.isCancelled || MailConnection.isCancellation(error) { return }
+            if Task.isCancelled || MailConnection.isCancellation(error) || accGen != accountGeneration { return }
             if MailConnection.isTransientNetworkError(error) {
                 scheduleReconnectAfterDrop()
             }
@@ -651,12 +758,26 @@ final class MailService: ObservableObject {
                 try await c.select(email.folder, readOnly: true)
                 return try await c.fetchRawMessage(uid: email.uid)
             }
-            guard let (data, _) = MimeExtractor.attachmentData(in: raw, partIndex: attachment.partIndex) else {
+            let partIndex = attachment.partIndex
+            let extracted = await Task.detached(priority: .userInitiated) {
+                MimeExtractor.attachmentData(in: raw, partIndex: partIndex)
+            }.value
+            guard let (data, _) = extracted else {
                 throw MailError(String(localized: "Attachment not found"))
             }
-            let safeName = attachment.fileName.replacingOccurrences(of: "/", with: "_")
-            let url = LocalStore.attachmentsDirectory.appendingPathComponent("\(email.uid)-\(safeName)")
-            try data.write(to: url, options: .completeFileProtection)
+            let baseName = (attachment.fileName as NSString).lastPathComponent
+                .replacingOccurrences(of: "/", with: "_")
+                .replacingOccurrences(of: ":", with: "_")
+                .replacingOccurrences(of: "\0", with: "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let safeName = (baseName.isEmpty || baseName == "." || baseName == "..")
+                ? "attachment-\(attachment.partIndex)"
+                : baseName
+            let itemDir = LocalStore.attachmentsDirectory
+                .appendingPathComponent("\(email.uid)-\(attachment.partIndex)", isDirectory: true)
+            try FileManager.default.createDirectory(at: itemDir, withIntermediateDirectories: true)
+            let url = itemDir.appendingPathComponent(safeName)
+            try data.write(to: url, options: [.atomic, .completeFileProtection])
             return url
         } catch {
             if !Task.isCancelled && !MailConnection.isCancellation(error) {
@@ -685,7 +806,11 @@ final class MailService: ObservableObject {
             try await SmtpClient.send(account: acc, password: pw, recipients: toList + ccList + bccList, message: message)
             if let sent = specialFolder("sent") {
                 var bodyWritten = false
-                _ = try? await withImap(shouldRetry: { !bodyWritten && MailConnection.isTransientNetworkError($0) }) {
+                _ = try? await ImapClient.withReconnectingSession(
+                    account: acc,
+                    password: pw,
+                    shouldRetry: { !bodyWritten && MailConnection.isTransientNetworkError($0) }
+                ) {
                     try await $0.append(message: message, to: sent, onBeforeBodyWrite: { bodyWritten = true })
                 }
             }
@@ -1008,7 +1133,13 @@ final class MailService: ObservableObject {
                     self.idleStatus = .polling
                 } catch {
                     self.activeIdleHandle = nil
-                    if Task.isCancelled || self.idleGeneration != generation { return }
+                    guard !Task.isCancelled, self.idleGeneration == generation else { return }
+                    self.activeIdleHandle = nil
+                    if MailConnection.isAuthenticationError(error) {
+                        self.idleStatus = .error(error.localizedDescription)
+                        self.errorMessage = error.localizedDescription
+                        return
+                    }
                     guard self.networkSatisfied else {
                         self.idleStatus = .waitingForNetwork
                         return
@@ -1073,7 +1204,7 @@ final class MailService: ObservableObject {
             let interfaces = path.availableInterfaces.map(\.name).sorted().joined(separator: ",")
             let signature = "\(satisfied)|\(path.isExpensive)|\(interfaces)"
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, self.pathMonitor === monitor else { return }
                 self.networkSatisfied = satisfied
                 guard let previous = self.lastPathSignature else {
                     self.lastPathSignature = signature
@@ -1104,6 +1235,7 @@ final class MailService: ObservableObject {
                 self.pathDebounceTask = Task { [weak self] in
                     try? await Task.sleep(nanoseconds: Self.pathDebounceSeconds)
                     guard !Task.isCancelled, let self,
+                          self.pathMonitor === monitor,
                           self.networkSatisfied,
                           self.settings.isConfigured else { return }
                     let stillKeepIdle = UIApplication.shared.applicationState != .background
@@ -1145,19 +1277,24 @@ final class MailService: ObservableObject {
 
     private func updateFolderCounts(folder: String, messageCount: Int, unreadCount: Int) {
         guard let i = folders.firstIndex(where: { $0.name == folder }) else { return }
-        folders[i].messageCount = messageCount
+        folders[i].messageCount = max(0, messageCount)
         folders[i].unreadCount = max(0, unreadCount)
-        LocalStore.save(folders, name: "folders.json")
+        LocalStore.saveAsync(folders, name: "folders.json")
     }
 
     private func adjustFolderUnreadCount(folder: String, delta: Int) {
-        guard delta != 0 else { return }
+        adjustFolderCounts(folder: folder, messageDelta: 0, unreadDelta: delta)
+    }
+
+    private func adjustFolderCounts(folder: String, messageDelta: Int, unreadDelta: Int) {
+        guard messageDelta != 0 || unreadDelta != 0 else { return }
         if let i = folders.firstIndex(where: { $0.name == folder }) {
-            folders[i].unreadCount = max(0, folders[i].unreadCount + delta)
-            LocalStore.save(folders, name: "folders.json")
+            folders[i].messageCount = max(0, folders[i].messageCount + messageDelta)
+            folders[i].unreadCount = max(0, folders[i].unreadCount + unreadDelta)
+            LocalStore.saveAsync(folders, name: "folders.json")
         }
         if isInboxFolder(folder) {
-            updateAppBadge()
+            if unreadDelta != 0 { updateAppBadge() }
             syncWidgetSnapshot()
         }
     }
@@ -1592,9 +1729,21 @@ final class MailService: ObservableObject {
 
     func importBackup(_ data: Data) -> Bool {
         guard let backup = try? JSONDecoder().decode(AppSettings.Backup.self, from: data) else { return false }
+        let previous = settings.account
+        let accountChanged = previous.email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            != backup.account.email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            || previous.imapHost.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            != backup.account.imapHost.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if accountChanged {
+            stopIdle()
+            clearCachedMailboxState()
+            settings.password = ""
+        }
         settings.apply(backup)
         contacts = backup.contacts
         saveContacts()
+        updateAppBadge()
+        syncWidgetSnapshot(forceReload: true)
         return true
     }
 }

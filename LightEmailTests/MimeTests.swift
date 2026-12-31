@@ -200,4 +200,109 @@ final class MimeTests: XCTestCase {
         XCTAssertNil(parsed.html)
         XCTAssertTrue(parsed.attachments.isEmpty)
     }
+
+    func testQuotedSemicolonAndRfc2231Parameters() {
+        let headerWithSemicolon = #"attachment; filename="report;2026.pdf"; size=12"#
+        XCTAssertEqual(MimePart.parameter("filename", in: headerWithSemicolon), "report;2026.pdf")
+
+        let rfc2231SplitUtf8 = #"attachment; filename="fallback.txt"; filename*0*=utf-8''%C3; filename*1*=%A4b.txt"#
+        XCTAssertEqual(MimePart.parameter("filename", in: rfc2231SplitUtf8), "äb.txt")
+
+        let rfc2231Single = #"attachment; filename="fallback.pdf"; filename*=UTF-8''R%C3%BCckmeldung.pdf"#
+        XCTAssertEqual(MimePart.parameter("filename", in: rfc2231Single), "Rückmeldung.pdf")
+    }
+
+    func testMultipartPrefixOverlapMidlineAndTruncatedClosingBoundary() {
+        let raw = [
+            "Content-Type: multipart/mixed; boundary=\"abc\"",
+            "",
+            "--abc",
+            "Content-Type: multipart/alternative; boundary=\"abcdef\"",
+            "",
+            "--abcdef",
+            "Content-Type: text/plain",
+            "",
+            "Inline --abc text in middle of line",
+            "--abcdef--",
+            "--abc",
+            "Content-Type: text/plain; filename=\"\"",
+            "",
+            "Second part without closing boundary"
+        ].joined(separator: "\r\n")
+
+        let parsed = MimeExtractor.extract(from: Data(raw.utf8))
+        XCTAssertTrue(parsed.text.contains("Inline --abc text in middle of line"))
+        XCTAssertTrue(parsed.text.contains("Second part without closing boundary"))
+        XCTAssertTrue(parsed.attachments.isEmpty)
+    }
+
+    func testDeeplyNestedMimeDoesNotOverflowStack() {
+        var data = Data("Content-Type: text/plain\r\n\r\nLeaf".utf8)
+        for i in 0..<50 {
+            let b = "b\(i)"
+            let wrapped = "Content-Type: multipart/mixed; boundary=\"\(b)\"\r\n\r\n--\(b)\r\n"
+            let tail = "\r\n--\(b)--\r\n"
+            data = Data(wrapped.utf8) + data + Data(tail.utf8)
+        }
+        let part = MimeParser.parse(data)
+        XCTAssertEqual(part.contentType, "multipart/mixed")
+    }
+
+    func testInlineCidReplacementAvoidsPrefixCollisionAndCaseMismatch() {
+        let lines = [
+            "Content-Type: multipart/related; boundary=\"rel\"",
+            "",
+            "--rel",
+            "Content-Type: text/html",
+            "",
+            "<img src=\"CID:img1\"><img src=\"cid:img10\">",
+            "--rel",
+            "Content-Type: image/png",
+            "Content-ID: <img1>",
+            "Content-Transfer-Encoding: base64",
+            "",
+            "AQ==",
+            "--rel",
+            "Content-Type: image/png",
+            "Content-ID: <img10>",
+            "Content-Transfer-Encoding: base64",
+            "",
+            "Ag==",
+            "--rel--"
+        ]
+        let parsed = MimeExtractor.extract(from: Data(lines.joined(separator: "\r\n").utf8))
+        XCTAssertEqual(
+            parsed.html,
+            "<img src=\"data:image/png;base64,AQ==\"><img src=\"data:image/png;base64,Ag==\">"
+        )
+    }
+
+    func testParseDateHandlesDoubleSpacesNamedZonesAndIso8601() {
+        XCTAssertNotNil(MimeText.parseDate("Tue,  3 Nov 2026 10:00:00 +0100"))
+        XCTAssertNotNil(MimeText.parseDate("Fri, 30 Oct 2026 15:10:57 GMT"))
+        XCTAssertNotNil(MimeText.parseDate("2026-10-30T15:10:57Z"))
+    }
+
+    func testAddressesHandleEscapedQuotesAndHeaderSanitization() {
+        let header = #""O\"Connor, Bob" <bob@example.com>, Alice <alice@example.com>"#
+        let parsed = MimeText.parsedAddresses(in: header)
+        XCTAssertEqual(parsed.map(\.email), ["bob@example.com", "alice@example.com"])
+
+        let raw = MimeBuilder.build(
+            from: "rudi@example.com\r\nBcc: evil@example.com",
+            fromName: "Rudi\nAdmin",
+            to: ["alice@example.com\r\nX-Injected: 1"],
+            cc: [],
+            subject: "Hello\r\nBcc: evil@example.com",
+            body: "Body",
+            attachments: [OutgoingAttachment(fileName: "doc\r\n.txt", mimeType: "text/plain", data: Data("hi".utf8))]
+        )
+        let headerSection = String(decoding: MimeParser.splitHeaders(raw).0, as: UTF8.self)
+        let parsedHeaders = MimeParser.parseHeaders(MimeParser.splitHeaders(raw).0)
+        XCTAssertNil(parsedHeaders["bcc"])
+        XCTAssertNil(parsedHeaders["x-injected"])
+        XCTAssertFalse(headerSection.contains("\r\nBcc:"))
+        XCTAssertFalse(headerSection.contains("\nBcc:"))
+        XCTAssertFalse(headerSection.contains("\r\nX-Injected:"))
+    }
 }

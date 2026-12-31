@@ -172,3 +172,6 @@
 "Enable IMAP/SMTP access in your GMX webmail settings first." = "Aktiviere zuerst den IMAP/SMTP-Zugriff in deinen GMX-Webmail-Einstellungen.";
 "Enable IMAP/SMTP access in your WEB.DE webmail settings first." = "Aktiviere zuerst den IMAP/SMTP-Zugriff in deinen WEB.DE-Webmail-Einstellungen.";
 "Requires a Yahoo App Password created in your account security settings." = "Erfordert ein Yahoo-App-Passwort aus deinen Kontosicherheitseinstellungen.";
+"Fill in all required account fields." = "Bitte alle erforderlichen Kontofelder ausfüllen.";
+"Permanently delete all emails in Trash?" = "Alle E-Mails im Papierkorb endgültig löschen?";
+"Retry" = "Erneut versuchen";

@@ -66,13 +66,20 @@ final class ImapClient {
         if Self.isByeLine(greetingText) {
             throw ConnectionDroppedError(greetingText)
         }
+        let upperGreeting = greetingText.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if upperGreeting.hasPrefix("* NO") || upperGreeting.hasPrefix("* BAD") {
+            throw MailError(greetingText)
+        }
+        let isPreauth = upperGreeting.hasPrefix("* PREAUTH")
         client.ingestCapabilities(from: greetingText, allowBracketCode: true)
         if !implicit {
             try await client.run("STARTTLS")
             conn.startTLS()
         }
-        client.resetCapabilities() // discard pre-auth capabilities; re-learn from LOGIN OK or CAPABILITY
-        try await client.run("LOGIN \(quote(account.email)) \(quote(password))")
+        if !isPreauth {
+            client.resetCapabilities() // discard pre-auth capabilities; re-learn from LOGIN OK or CAPABILITY
+            try await client.login(user: account.email, password: password)
+        }
         let result = try await body(client)
         if !Task.isCancelled {
             _ = try? await client.run("LOGOUT", timeout: min(5, commandTimeout))
@@ -113,20 +120,84 @@ final class ImapClient {
         "\"" + s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
     }
 
+    /// True when `s` can be sent as an IMAP quoted string (7-bit text without CR, LF or NUL).
+    static func canQuote(_ s: String) -> Bool {
+        s.utf8.allSatisfy { $0 > 0 && $0 < 0x80 && $0 != 10 && $0 != 13 }
+    }
+
     func closeNow() { conn.close() }
 
     // MARK: Command plumbing
 
+    enum CommandPart {
+        case text(String)
+        /// Sent as a synchronizing literal (`{n}` + continuation), so it may contain any bytes.
+        case literal(Data)
+    }
+
+    private func nextTag() -> String {
+        tagCounter += 1
+        return "A\(tagCounter)"
+    }
+
     @discardableResult
     func run(_ command: String, timeout: TimeInterval? = nil) async throws -> [ImapResponse] {
+        try await run(parts: [.text(command)], timeout: timeout)
+    }
+
+    /// Sends a command made of text and literal parts and waits for its tagged completion.
+    /// `onBeforeLiteral` is called right before literal bytes are written (after the server accepted them).
+    @discardableResult
+    func run(parts: [CommandPart], timeout: TimeInterval? = nil,
+             onBeforeLiteral: () -> Void = {}) async throws -> [ImapResponse] {
         let effectiveTimeout = timeout ?? defaultTimeout
-        let isLogout = command.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == "LOGOUT"
-        tagCounter += 1
-        let tag = "A\(tagCounter)"
-        try await conn.write("\(tag) \(command)\r\n", timeout: effectiveTimeout)
+        var isLogout = false
+        if parts.count == 1, case .text(let only) = parts[0] {
+            isLogout = only.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == "LOGOUT"
+        }
+        let tag = nextTag()
+        var pending = "\(tag) "
+        var untagged: [ImapResponse] = []
+        for part in parts {
+            switch part {
+            case .text(let text):
+                pending += text
+            case .literal(let data):
+                pending += "{\(data.count)}\r\n"
+                try await conn.write(pending, timeout: effectiveTimeout)
+                pending = ""
+                untagged += try await awaitContinuation(tag: tag, timeout: effectiveTimeout)
+                onBeforeLiteral()
+                try await conn.write(data, timeout: effectiveTimeout)
+            }
+        }
+        try await conn.write(pending + "\r\n", timeout: effectiveTimeout)
+        untagged += try await readUntilTagged(tag, isLogout: isLogout, timeout: effectiveTimeout)
+        return untagged
+    }
+
+    /// Waits for a `+` continuation request, collecting any untagged responses sent before it.
+    private func awaitContinuation(tag: String, timeout: TimeInterval) async throws -> [ImapResponse] {
         var untagged: [ImapResponse] = []
         while true {
-            let response = try await readLogicalLine(timeout: effectiveTimeout)
+            let response = try await readLogicalLine(timeout: timeout)
+            let text = response.text
+            if text.hasPrefix("+") { return untagged }
+            if Self.isByeLine(text) { throw ConnectionDroppedError(text) }
+            if text.hasPrefix(tag + " ") {
+                throw MailError(String(text.dropFirst(tag.count + 1)))
+            }
+            if text.hasPrefix("* ") {
+                ingestUntagged(text)
+                untagged.append(response)
+            }
+        }
+    }
+
+    private func readUntilTagged(_ tag: String, isLogout: Bool, timeout: TimeInterval) async throws -> [ImapResponse] {
+        var untagged: [ImapResponse] = []
+        while true {
+            let response = try await readLogicalLine(timeout: timeout)
             let text = response.text
             if text.hasPrefix(tag + " ") {
                 let status = String(text.dropFirst(tag.count + 1))
@@ -138,12 +209,27 @@ final class ImapClient {
                 throw ConnectionDroppedError(text)
             }
             if text.hasPrefix("* ") {
-                if let exists = Self.existsCount(text) { selectedExists = exists }
-                if let next = Self.uidNext(in: text) { selectedUidNext = next }
-                if let validity = Self.uidValidity(in: text) { selectedUidValidity = validity }
-                ingestCapabilities(from: text, allowBracketCode: false)
+                ingestUntagged(text)
                 untagged.append(response)
             }
+        }
+    }
+
+    /// Tracks mailbox state and capabilities announced in untagged responses.
+    private func ingestUntagged(_ text: String) {
+        if let exists = Self.existsCount(text) { selectedExists = exists }
+        if let next = Self.uidNext(in: text) { selectedUidNext = next }
+        if let validity = Self.uidValidity(in: text) { selectedUidValidity = validity }
+        ingestCapabilities(from: text, allowBracketCode: false)
+    }
+
+    /// Logs in, sending the credentials as literals when they can't be expressed as quoted strings
+    /// (e.g. passwords with umlauts or other non-ASCII characters).
+    func login(user: String, password: String) async throws {
+        if Self.canQuote(user) && Self.canQuote(password) {
+            try await run("LOGIN \(Self.quote(user)) \(Self.quote(password))")
+        } else {
+            try await run(parts: [.text("LOGIN "), .literal(Data(user.utf8)), .text(" "), .literal(Data(password.utf8))])
         }
     }
 
@@ -156,12 +242,22 @@ final class ImapClient {
         if !parsed.isEmpty { capabilities.formUnion(parsed) }
     }
 
-    /// Queries server capabilities if not already learned from the greeting or LOGIN response.
-    func supportsIdle() async throws -> Bool {
+    /// Queries server capabilities if they were not already learned from the greeting or LOGIN response.
+    func ensureCapabilities() async throws {
         if capabilities.isEmpty {
             _ = try await run("CAPABILITY")
         }
+    }
+
+    func supportsIdle() async throws -> Bool {
+        try await ensureCapabilities()
         return capabilities.contains("IDLE")
+    }
+
+    /// True when the server supports the atomic UID MOVE command (RFC 6851).
+    func supportsMove() async throws -> Bool {
+        try await ensureCapabilities()
+        return capabilities.contains("MOVE")
     }
 
     static func parseCapabilities(from line: String, allowBracketCode: Bool = true) -> Set<String> {
@@ -230,7 +326,8 @@ final class ImapClient {
             let raw = try await conn.readLine(timeout: timeout)
             var line = String(decoding: raw, as: UTF8.self)
             if let open = line.lastIndex(of: "{"), line.hasSuffix("}"),
-               let size = Int(line[line.index(after: open)..<line.index(before: line.endIndex)]) {
+               let size = Int(line[line.index(after: open)..<line.index(before: line.endIndex)]),
+               size >= 0 {
                 line = String(line[..<open])
                 response.segments.append(line)
                 response.literals.append(try await conn.readBytes(size, timeout: timeout))
@@ -398,25 +495,38 @@ final class ImapClient {
         return map
     }
 
-    private static func parseSummary(_ r: ImapResponse) -> HeaderSummary? {
-        let head = r.segments.first ?? ""
-        guard head.uppercased().contains("FETCH"),
-              let uid = value(after: "UID ", in: head + (r.segments.dropFirst().joined())).flatMap(Int.init) else { return nil }
-        let flags = Self.flags(in: head + r.segments.dropFirst().joined())
+    static func parseSummary(_ r: ImapResponse) -> HeaderSummary? {
+        let joined = r.segments.joined()
+        guard (r.segments.first ?? "").uppercased().contains("FETCH"),
+              let uid = value(after: "UID ", in: joined).flatMap(Int.init) else { return nil }
+        let flags = Self.flags(in: joined)
         var headers: [String: String] = [:]
         if let lit = r.firstLiteral { headers = MimeParser.parseHeaders(lit) }
         return HeaderSummary(uid: uid, flags: flags, headers: headers)
     }
 
     private static func value(after key: String, in text: String) -> String? {
-        guard let r = text.range(of: key) else { return nil }
-        let rest = text[r.upperBound...]
-        let token = rest.prefix(while: { !$0.isWhitespace && $0 != ")" && $0 != "(" })
-        return token.isEmpty ? nil : String(token)
+        var searchStart = text.startIndex
+        while let r = text.range(of: key, options: .caseInsensitive, range: searchStart..<text.endIndex) {
+            let validBoundary: Bool
+            if r.lowerBound == text.startIndex {
+                validBoundary = true
+            } else {
+                let prev = text[text.index(before: r.lowerBound)]
+                validBoundary = prev.isWhitespace || prev == "("
+            }
+            if validBoundary {
+                let rest = text[r.upperBound...]
+                let token = rest.prefix(while: { !$0.isWhitespace && $0 != ")" && $0 != "(" })
+                if !token.isEmpty { return String(token) }
+            }
+            searchStart = r.upperBound
+        }
+        return nil
     }
 
     private static func flags(in text: String) -> [String] {
-        guard let r = text.range(of: "FLAGS (") else { return [] }
+        guard let r = text.range(of: "FLAGS (", options: .caseInsensitive) else { return [] }
         let rest = text[r.upperBound...]
         guard let close = rest.firstIndex(of: ")") else { return [] }
         return rest[..<close].split(separator: " ").map(String.init)
@@ -424,7 +534,15 @@ final class ImapClient {
 
     func fetchRawMessage(uid: Int) async throws -> Data {
         let responses = try await run("UID FETCH \(uid) (BODY.PEEK[])")
-        for r in responses { if let lit = r.firstLiteral { return lit } }
+        var fallback: Data?
+        for r in responses {
+            guard let lit = r.firstLiteral else { continue }
+            if Self.value(after: "UID ", in: r.segments.joined()).flatMap(Int.init) == uid {
+                return lit
+            }
+            if fallback == nil { fallback = lit }
+        }
+        if let fallback { return fallback }
         throw MailError("Message not found")
     }
 
@@ -432,13 +550,26 @@ final class ImapClient {
         try await run("UID STORE \(uid) \(seen ? "+" : "-")FLAGS.SILENT (\\Seen)")
     }
 
+    /// Permanently removes one message from the selected folder. When the server supports UIDPLUS
+    /// only this UID is expunged, so messages flagged \Deleted by other clients are left alone.
     func delete(uid: Int) async throws {
         try await run("UID STORE \(uid) +FLAGS.SILENT (\\Deleted)")
-        try await run("EXPUNGE")
+        try await ensureCapabilities()
+        if capabilities.contains("UIDPLUS") {
+            try await run("UID EXPUNGE \(uid)")
+        } else {
+            try await run("EXPUNGE")
+        }
     }
 
     func copy(uid: Int, to folder: String) async throws {
         try await run("UID COPY \(uid) \(Self.quote(folder))")
+    }
+
+    /// Atomically moves a message (requires the MOVE capability; see `supportsMove()`).
+    /// Re-running it for a UID that was already moved is a harmless no-op on the server.
+    func move(uid: Int, to folder: String) async throws {
+        try await run("UID MOVE \(uid) \(Self.quote(folder))")
     }
 
     func expungeAll() async throws {
@@ -450,32 +581,16 @@ final class ImapClient {
 
     func append(message: Data, to folder: String, flags: String = "\\Seen",
                 onBeforeBodyWrite: () -> Void = {}) async throws {
-        tagCounter += 1
-        let tag = "A\(tagCounter)"
-        try await conn.write("\(tag) APPEND \(Self.quote(folder)) (\(flags)) {\(message.count)}\r\n")
-        let cont = try await conn.readLine()
-        let contText = String(decoding: cont, as: UTF8.self)
-        if Self.isByeLine(contText) { throw ConnectionDroppedError(contText) }
-        guard contText.hasPrefix("+") else { throw MailError("APPEND refused") }
-        onBeforeBodyWrite()
-        try await conn.write(message)
-        try await conn.write("\r\n")
-        while true {
-            let line = try await readLogicalLine().text
-            if Self.isByeLine(line) { throw ConnectionDroppedError(line) }
-            if line.hasPrefix(tag + " ") {
-                if line.dropFirst(tag.count + 1).uppercased().hasPrefix("OK") { return }
-                throw MailError(line)
-            }
-        }
+        try await run(parts: [.text("APPEND \(Self.quote(folder)) (\(flags)) "), .literal(message)],
+                      timeout: max(defaultTimeout, 60),
+                      onBeforeLiteral: onBeforeBodyWrite)
     }
 
     /// Waits in IDLE until the server reports a change, times out (so the caller can refresh IDLE
     /// before NATs drop the socket), or disconnects with BYE.
     /// Cancelling the surrounding task closes the connection.
     func idle(maxSeconds: TimeInterval = 9 * 60) async throws -> IdleOutcome {
-        tagCounter += 1
-        let tag = "A\(tagCounter)"
+        let tag = nextTag()
         try await conn.write("\(tag) IDLE\r\n", timeout: 15)
         while true {
             let cont = try await readLogicalLine(timeout: 15).text
@@ -529,14 +644,24 @@ enum ImapFolders {
     }
 
     static func special(_ kind: String, attributes: [String: [String]], names: [String]) -> String? {
-        if let hit = attributes.first(where: { $0.value.contains("\\" + kind) })?.key { return hit }
+        let targetAttr = "\\" + kind.lowercased()
+        for name in names where attributes[name]?.contains(targetAttr) == true {
+            return name
+        }
+        if let hit = attributes.keys.sorted().first(where: { attributes[$0]?.contains(targetAttr) == true }) {
+            return hit
+        }
         let keywords: [String]
         switch kind {
-        case "trash": keywords = ["trash", "bin", "deleted", "papierkorb", "corbeille", "prullenbak"]
+        case "trash": keywords = ["trash", "bin", "deleted", "papierkorb", "gelöscht", "corbeille", "prullenbak", "verwijderd"]
         case "sent": keywords = ["sent", "gesendet", "envoy", "verzonden"]
         default: keywords = ["draft", "entw", "brouillon", "concept"]
         }
-        return names.first { n in keywords.contains { n.lowercased().contains($0) } }
+        return names.first { n in
+            let decoded = decode(n).lowercased()
+            let raw = n.lowercased()
+            return keywords.contains { decoded.contains($0) || raw.contains($0) }
+        }
     }
 
     /// Decodes IMAP modified UTF-7 for display.

@@ -204,20 +204,27 @@ struct AccountSetupView: View {
 
     private func save() {
         error = nil
-        guard let validImapPort = Int(imapPort.trimmingCharacters(in: .whitespaces)), (1...65535).contains(validImapPort),
-              let validSmtpPort = Int(smtpPort.trimmingCharacters(in: .whitespaces)), (1...65535).contains(validSmtpPort) else {
+        let trimmedEmail = email.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedImapHost = imapHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedSmtpHost = smtpHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedEmail.isEmpty, !trimmedImapHost.isEmpty, !trimmedSmtpHost.isEmpty, !password.isEmpty else {
+            error = String(localized: "Fill in all required account fields.")
+            return
+        }
+        guard let validImapPort = Int(imapPort.trimmingCharacters(in: .whitespacesAndNewlines)), (1...65535).contains(validImapPort),
+              let validSmtpPort = Int(smtpPort.trimmingCharacters(in: .whitespacesAndNewlines)), (1...65535).contains(validSmtpPort) else {
             error = String(localized: "Enter valid port numbers (1-65535).")
             return
         }
         busy = true
-        let account = Account(email: email.trimmingCharacters(in: .whitespaces),
-                              imapHost: imapHost.trimmingCharacters(in: .whitespaces),
+        let account = Account(email: trimmedEmail,
+                              imapHost: trimmedImapHost,
                               imapPort: validImapPort,
                               imapSecurity: imapSecurity,
-                              smtpHost: smtpHost.trimmingCharacters(in: .whitespaces),
+                              smtpHost: trimmedSmtpHost,
                               smtpPort: validSmtpPort,
                               smtpSecurity: smtpSecurity,
-                              senderName: senderName.trimmingCharacters(in: .whitespaces))
+                              senderName: senderName.trimmingCharacters(in: .whitespacesAndNewlines))
         Task {
             do {
                 try await service.verifyAndSave(account: account, password: password)
@@ -421,16 +428,31 @@ struct SettingsView: View {
         }
         .fileExporter(isPresented: $showExporter, document: exportDoc, contentType: .json,
                       defaultFilename: "LightEmail-backup") { result in
-            message = (try? result.get()) != nil ? String(localized: "Backup successful") : String(localized: "Backup failed")
+            switch result {
+            case .success:
+                message = String(localized: "Backup successful")
+            case .failure(let error):
+                let nsError = error as NSError
+                if !(nsError.domain == NSCocoaErrorDomain && nsError.code == NSUserCancelledError) {
+                    message = String(localized: "Backup failed")
+                }
+            }
         }
         .fileImporter(isPresented: $showImporter, allowedContentTypes: [.json]) { result in
-            guard case .success(let url) = result else { message = String(localized: "Restore failed"); return }
-            let scoped = url.startAccessingSecurityScopedResource()
-            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            if let data = try? Data(contentsOf: url), service.importBackup(data) {
-                message = String(localized: "Restore successful. Please re-enter your password in Account.")
-            } else {
-                message = String(localized: "Restore failed")
+            switch result {
+            case .failure(let error):
+                let nsError = error as NSError
+                if !(nsError.domain == NSCocoaErrorDomain && nsError.code == NSUserCancelledError) {
+                    message = String(localized: "Restore failed")
+                }
+            case .success(let url):
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                if let data = try? Data(contentsOf: url), service.importBackup(data) {
+                    message = String(localized: "Restore successful. Please re-enter your password in Account.")
+                } else {
+                    message = String(localized: "Restore failed")
+                }
             }
         }
         .alert(message ?? "", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
@@ -558,7 +580,8 @@ struct AddressBookView: View {
                         .foregroundStyle(.primary)
                     }
                     .onDelete { offsets in
-                        for c in offsets.map({ filteredLocal[$0] }) { service.delete(c) }
+                        let targets = offsets.compactMap { filteredLocal.indices.contains($0) ? filteredLocal[$0] : nil }
+                        for c in targets { service.delete(c) }
                     }
                 }
             }
